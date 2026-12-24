@@ -1,0 +1,126 @@
+/* CMD-P ON `/404`. A lost poster, the kind on a lamp post: 404 where LOST goes,
+   an empty frame with the address nobody can find, the page's own words, and a
+   row of strips to tear off. All twelve are still there. (pls no one talks to
+   me.)
+
+   Same units as the plane in sheet.css, for the reasons given there. The words,
+   the first four strips and their order are the page's; the frame and the other
+   eight strips come from Paper.astro and exist nowhere but here. */
+@import "./base.css";
+
+@media print {
+  @supports (width: 1cqw) {
+    @page {
+      margin: 0;
+    }
+    html,
+    body {
+      height: 100%;
+      margin: 0;
+    }
+    body {
+      position: relative;
+      container-type: size;
+      overflow: hidden;
+    }
+    body > :not(main, aside),
+    main > button {
+      display: none !important;
+    }
+    body * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      color: #000 !important;
+      background: none;
+      transform: none !important;
+      opacity: 1 !important;
+      visibility: visible !important;
+    }
+
+    main,
+    aside {
+      --u: calc(100cqw / 210);
+      --strips: 66;
+      display: block;
+      max-width: none;
+      width: auto;
+      text-align: center;
+    }
+    main {
+      height: calc(100% - 1px);
+      padding: calc(4 * var(--u)) calc(14 * var(--u)) 0;
+    }
+    h1 {
+      font-size: calc(101 * var(--u));
+      line-height: 0.92;
+      letter-spacing: -0.01em;
+    }
+    main > p {
+      font-size: calc(12.4 * var(--u));
+      line-height: 1.25;
+      text-wrap: balance;
+    }
+    main > p + p {
+      position: absolute;
+      right: 0;
+      bottom: calc((var(--strips) + 7) * var(--u));
+      left: 0;
+      font-size: calc(7.5 * var(--u));
+      line-height: 1.2;
+    }
+
+    /* the frame: from under the words down to the joke, whatever is left */
+    figure {
+      position: absolute;
+      top: calc(136 * var(--u));
+      right: calc(36 * var(--u));
+      bottom: calc((var(--strips) + 22) * var(--u));
+      left: calc(36 * var(--u));
+      display: grid;
+      place-items: center;
+      padding: calc(6 * var(--u));
+      border: calc(0.9 * var(--u)) solid #000;
+      font: calc(4.2 * var(--u)) / 1.4 var(--font-ioskeley);
+      overflow-wrap: anywhere;
+    }
+
+    /* the strips */
+    ul {
+      position: absolute;
+      bottom: 0;
+      left: 0;
+      display: flex;
+      gap: 0;
+      width: calc(70 * var(--u));
+      height: calc(var(--strips) * var(--u));
+      border-top: calc(0.25 * var(--u)) dashed #000;
+    }
+    aside ul {
+      left: calc(70 * var(--u));
+      width: calc(140 * var(--u));
+    }
+    li {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      border-right: calc(0.25 * var(--u)) dashed #000;
+      writing-mode: vertical-rl;
+    }
+    aside li:last-child {
+      border-right: 0;
+    }
+    li a {
+      display: block;
+      padding-top: calc(4 * var(--u));
+      font: calc(4.6 * var(--u)) / calc(6 * var(--u)) var(--font-ioskeley);
+      text-align: left;
+      white-space: nowrap;
+    }
+    li a::after {
+      display: block;
+      font-size: calc(2.05 * var(--u));
+      line-height: calc(4 * var(--u));
+    }
+  }
+}

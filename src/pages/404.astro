@@ -1,4 +1,5 @@
 ---
+import Paper from "@/components/Paper.astro";
 import { URLS } from "@/constants";
 import Layout from "@/layouts/Layout.astro";
 
@@ -24,11 +25,17 @@ const TALK = [
   { label: "discord", href: URLS.DISCORD },
   { label: "email", href: URLS.EMAIL },
 ];
+
+// AGENT DRAFT — jass rewrites. Read aloud in place of the picture, nowhere else.
+const CARD = {
+  src: "/og-404.jpg",
+  alt: "404, up to its waist in tears",
+};
 ---
 
-<Layout title="404 | jass.gg" description="lost?" noindex>
+<Layout title="404 | jass.gg" description="lost?" card={CARD} noindex>
   <main class="mx-auto w-full max-w-2xl px-6 py-12 sm:py-16">
-    <p class="font-machine text-display">404</p>
+    <h1 class="font-machine text-display">404</h1>
 
     <p class="mt-8 text-body">
       lost? looking for something specific? just talk to me.
@@ -44,6 +51,7 @@ const TALK = [
     <p class="mt-2 font-hand text-accent">(pls no one talks to me 😔)</p>
 
     <ul
+      role="list"
       class="-my-1 mt-7 flex flex-wrap gap-x-4 font-machine text-meta text-muted-foreground">
       {
         TALK.map((channel) => (
@@ -59,6 +67,7 @@ const TALK = [
       </li>
     </ul>
   </main>
+  <Paper is="lost" />
 </Layout>
 
 <script>
@@ -88,11 +97,11 @@ const TALK = [
 
      The data politeness, since someone on mobile data hitting a dead link
      did not ask for megabytes of brainrot: preload="none", so arriving
-     costs one poster jpg (10–30 KB). The clip itself (1.0–2.9 MB, 33s loop)
+     costs one poster (5–15 KB). The clip itself (0.4–2.1 MB, 33s loop)
      only loads when play() fires, and play() only fires while the rectangle
      is actually on screen. Reduced motion or Save-Data gets no autoplay at
-     all — the poster sits there like a paused monitor, and a click starts
-     it. Both readers asked for less, of different kinds, and get the same
+     all — the poster sits there like a paused monitor, and pressing it
+     starts it. Both readers asked for less, of different kinds, and get the same
      honest still. */
   const CLIPS = ["subway", "minecraft", "soap", "press", "sand", "ramp"];
   const pick = CLIPS[Math.floor(Math.random() * CLIPS.length)];
@@ -100,8 +109,20 @@ const TALK = [
 
   if (links && pick) {
     const v = document.createElement("video");
-    v.src = `/brainrot/${pick}.mp4`;
-    v.poster = `/brainrot/${pick}.jpg`;
+    /* The browser takes the first one it can decode: AV1, then HEVC for the
+       Apple devices that can't, then the original for everybody else. All
+       three are the same 990 frames. scripts/clips.sh makes them. */
+    for (const [file, codecs] of [
+      ["av1.mp4", "av01.0.01M.10"],
+      ["hevc.mp4", "hvc1.1.6.L90.90"],
+      ["mp4", "avc1.64001E"],
+    ]) {
+      const source = document.createElement("source");
+      source.src = `/brainrot/${pick}.${file}`;
+      source.type = `video/mp4; codecs="${codecs}"`;
+      v.append(source);
+    }
+    v.poster = `/brainrot/${pick}.avif`;
     v.muted = true;
     v.loop = true;
     v.playsInline = true;
@@ -115,49 +136,51 @@ const TALK = [
        the column. mt-14 is the site's section gap — the distance of a
        thing left in the corner, just a bigger thing now. One clip per page
        view, looping itself seamlessly — never switching mid-visit. */
-    v.className = "mt-14 w-[min(340px,70vw)]";
-    /* It informs nobody of anything. A screen reader announcing "video" on
-       an error page is noise with no payoff. */
+    v.className = "w-full";
     v.setAttribute("aria-hidden", "true");
 
+    /* A PAUSE FOR EVERYONE. It moves by itself, forever, beside text, and
+       WCAG 2.2.2 says whoever that bothers must be able to stop it. So the
+       monitor sits in a real button: click it, or tab to it and press Enter
+       or Space. A screen reader gets one word and whether it is on. */
+    const monitor = document.createElement("button");
+    monitor.type = "button";
+    monitor.className =
+      "mt-14 block w-[min(340px,70vw)] cursor-pointer border-0 bg-transparent p-0";
+    monitor.setAttribute("aria-label", "brainrot");
+    monitor.append(v);
+    const lit = () => monitor.setAttribute("aria-pressed", String(!v.paused));
+    v.addEventListener("play", lit);
+    v.addEventListener("pause", lit);
+    lit();
+
     const play = () => void v.play().catch(() => {});
+    /* Paused by the reader stays paused, whatever the scroll does. */
+    let held = false;
+    monitor.addEventListener("click", () => {
+      held = !v.paused;
+      if (held) v.pause();
+      else play();
+    });
     const easy =
       matchMedia("(prefers-reduced-motion: reduce)").matches ||
       ((navigator as { connection?: { saveData?: boolean } }).connection
         ?.saveData ??
         false);
 
-    if (easy) {
-      /* The accommodation must be operable by the readers it serves, and
-         reduced-motion users are not all mouse users. Focusable, named, and
-         toggled by Enter/Space as well as click — and no longer aria-hidden,
-         because a thing you can tab to must exist. */
-      v.classList.add("cursor-pointer");
-      v.removeAttribute("aria-hidden");
-      v.tabIndex = 0;
-      v.setAttribute("role", "button");
-      v.setAttribute("aria-label", "brainrot, paused. play it");
-      const toggle = (): void => (v.paused ? play() : v.pause());
-      v.addEventListener("click", toggle);
-      v.addEventListener("keydown", (e) => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          toggle();
-        }
-      });
-    } else {
+    if (!easy) {
       /* Play only while visible. The page is short, so this mostly means
          "always" — but a loop grinding away below the fold is a tab warming
          a phone for nobody. */
       new IntersectionObserver((entries) => {
         for (const entry of entries) {
-          if (entry.isIntersecting) play();
-          else v.pause();
+          if (!entry.isIntersecting) v.pause();
+          else if (!held) play();
         }
       }).observe(v);
     }
 
-    links.insertAdjacentElement("afterend", v);
+    links.insertAdjacentElement("afterend", monitor);
   }
 </script>
 
@@ -167,4 +190,10 @@ const TALK = [
      touches the monitor. See src/scripts/water-404.ts. */
   import { register as water } from "@/scripts/water-404";
   water();
+</script>
+
+<script>
+  /* On paper this page is a lost poster, and the frame holds what is lost. */
+  const lost = document.querySelector("aside figure");
+  if (lost) lost.textContent = location.host + location.pathname;
 </script>

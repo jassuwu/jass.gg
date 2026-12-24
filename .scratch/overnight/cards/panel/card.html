@@ -1,0 +1,462 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8" />
+<title>exposing</title>
+<!--
+  The panel card: a macro photograph of a monitor showing jass.gg.
+
+  1. The homepage is laid out as real DOM (same type, widths, order and copy as
+     src/pages/index.astro in dark mode), then copied to a 1x canvas line by
+     line. One canvas pixel is one panel pixel.
+  2. Every output pixel fires rays through a thin lens at that panel. Red,
+     green and blue travel separately, because each stripe emits one of them
+     and a lens bends each a little differently. A ray lands on a stripe or on
+     the black between stripes. Nothing is a texture of a "screen effect".
+  3. Glass sits 2 panel pixels above the stripes with dust, lint and a
+     fingerprint on it, and the dark room reflected in it.
+  4. Bloom, film curve and grain happen afterwards on the linear exposure.
+
+  Open the page and it exposes, posts shots/panel.png and titles itself
+  "ready". Open it with ?wait to call shoot() by hand.
+
+  Seeds are fixed. `shoot({...})` in the console overrides any knob in P.
+-->
+<style>
+  @font-face { font-family: hand; src: url(/src/fonts/Excalifont-Regular.woff2); }
+  @font-face { font-family: amp; src: url(/src/fonts/BaskervvilleAmpersand.woff2); unicode-range: U+0026; }
+  @font-face { font-family: paper; src: url(/resume/fonts/Baskervville-Regular.ttf); }
+  @font-face { font-family: machine; src: url(/src/fonts/IoskeleyMono-Regular.woff2); }
+  html { background: #0a0a0a; }
+  body { margin: 0; }
+  canvas#film { display: block; width: 1200px; max-width: 100%; }
+  /* The homepage's own numbers: max-w-2xl px-6 py-16, mt-8, mt-5, mt-7, mt-14. */
+  #page { position: absolute; left: 0; top: 0; width: 1440px; visibility: hidden; font: 18px/1.7 amp, paper; text-wrap: pretty; }
+  #page * { margin: 0; padding: 0; font-weight: 400; list-style: none; }
+  #page main { width: 624px; margin: 0 auto; padding: 64px 0; color: oklch(0.985 0 0); }
+  #page h1 { font: 44px/1 hand; color: oklch(0.9392 0.1588 124.39); }
+  #page .intro { margin-top: 32px; max-width: 544px; }
+  #page .closer { margin-top: 20px; }
+  #page .aside { font: 11px/1.4 hand; white-space: nowrap; color: oklch(0.78 0.09 124.39); }
+  #page .socials { display: flex; gap: 0 16px; margin: 32px 0 0; font: 13px/1.5 machine; color: oklch(0.708 0 0); }
+  #page section { margin-top: 56px; }
+  #page h2 { font: 11px/1.4 machine; color: oklch(0.708 0 0); }
+  #page section ul { margin-top: 12px; line-height: 1.4; }
+  #page section li + li { margin-top: 8px; }
+  #page section span { margin-left: 8px; color: oklch(0.708 0 0); }
+</style>
+<div id="page">
+  <main>
+    <h1>jass</h1>
+    <p class="intro">i build a lot of toys, and occasionally useful things. im terminally on twitter, shipping &amp; monitoring the situation. i love the quiet work, the kind users never notice &amp; devs come thank you for. im excited &amp; scared by my agents, mostly the former.</p>
+    <p class="closer">i'd like to see what you ship. <span class="aside">(im just tryna to find ma ppl)</span></p>
+    <ul class="socials"><li>résumé</li><li>twitter</li><li>github</li><li>discord</li><li>linkedin</li><li>email</li></ul>
+    <section><h2>things</h2><ul>
+      <li><a>andrew-dictate</a><span>my take on a simpler, free wisprflow. escape the keyboard</span></li>
+      <li><a>better-splitwise</a><span>scan a receipt, split the bill by item, push it to splitwise</span></li>
+      <li><a>skills</a><span>bs i tell my coding agents</span></li>
+      <li><a>quilt</a><span>all your github accounts, one contribution graph</span></li>
+    </ul></section>
+    <section><h2>toys</h2><ul>
+      <li><a>ass</a><span>(‿ˠ‿)</span></li>
+      <li><a>aula-f75-max-playground</a><span>the aula f75 max as an 80-pixel screen. snake on it, bad apple on it</span></li>
+      <li><a>music-to-my-ai</a><span>your ai talks, this plays it. one note per chunk of the reply</span></li>
+      <li><a>onandemo.js</a><span>oneko.js, but anything chases your cursor</span></li>
+      <li><a>incomerank</a><span>your income vs everyone on earth. how rich are u really</span></li>
+      <li><a>mojify</a><span>turn media into text. videos in, colored ascii/emoji out</span></li>
+      <li><a>subway-cursors</a><span>subway surfers in a cursor panel, only while the agent thinks</span></li>
+      <li><a>liquid-glass-cursor</a><span>a cursor that refracts the page</span></li>
+      <li><a>savemefrom</a><span>paste a url, vergil slices the page to pieces</span></li>
+    </ul></section>
+  </main>
+</div>
+<canvas id="film"></canvas>
+<script type="module">
+const P = {
+  w: 2400, h: 1260, spp: 1024,
+  // Where the camera is. Lengths are panel pixels, about a quarter of a mm, so
+  // the lens is two centimetres off the glass.
+  look: [441, 103], dist: 88, frame: 160, yaw: 47, pitch: 35, roll: 15,
+  // Lens. The focal plane cuts the panel along a line through `focus`, `line`
+  // degrees down from the text; `lean` tips it towards the panel.
+  focus: [424, 96], line: 60, lean: 0.1, pupil: 6.5, lateral: 0.009, axial: 1.5,
+  // Glass: its depth, how much it scatters, what is on it.
+  gap: 2.0, soft: 0.05, haze: 0.32, tail: 0.045, trap: 0.5, dust: 1,
+  print: 1.1, printAt: [446, 130], printRot: [-30, 0.8],
+  // The room, in degrees around the panel: a window and a lamp.
+  room: 1, win: [79, -7, 13, 14], lamp: [0, -34], lights: 3.2,
+  // Development.
+  exposure: 1.55, bloom: 0.18, grain: 0.7,
+};
+
+const fonts = ["44px hand", "18px amp", "18px paper", "13px machine"];
+await Promise.all(fonts.map((f) => document.fonts.load(f, f.includes("amp") ? "&" : "jass é ‿")));
+await document.fonts.ready;
+
+// ---------------------------------------------------------------- the page
+const PW = 1440, PH = 1024;
+const page = Object.assign(document.createElement("canvas"), { width: PW, height: PH });
+{
+  const c = page.getContext("2d", { alpha: false });
+  c.fillStyle = "oklch(0.145 0 0)";
+  c.fillRect(0, 0, PW, PH);
+  const walk = document.createTreeWalker(document.querySelector("#page"), NodeFilter.SHOW_TEXT);
+  const range = document.createRange();
+  for (let n; (n = walk.nextNode()); ) {
+    if (!n.data.trim()) continue;
+    const s = getComputedStyle(n.parentElement);
+    c.font = `${s.fontSize} ${s.fontFamily}`;
+    c.fillStyle = s.color;
+    let line = "", left = 0, top = null;
+    const put = () => line.trim() && c.fillText(line, left, top + c.measureText(line).fontBoundingBoxAscent);
+    for (let i = 0; i < n.data.length; i++) {
+      range.setStart(n, i); range.setEnd(n, i + 1);
+      const r = range.getClientRects()[0];
+      if (!r || (!r.width && !n.data[i].trim())) continue;
+      if (top === null || Math.abs(r.top - top) > 4) { put(); line = ""; left = r.left; top = r.top; }
+      line += n.data[i];
+    }
+    put();
+  }
+}
+
+// ---------------------------------------------------------------- the dust
+const rng = ((a) => () => {
+  a = (a + 0x6d2b79f5) | 0;
+  let t = Math.imul(a ^ (a >>> 15), 1 | a);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+})(20261224);
+const DT = 512, DS = 8; // a 512-pixel tile of glass, 8 texels to the pixel
+const dust = Object.assign(document.createElement("canvas"), { width: DT * DS, height: DT * DS });
+{
+  const c = dust.getContext("2d", { alpha: false });
+  c.fillStyle = "#000"; c.fillRect(0, 0, dust.width, dust.height);
+  const wrap = (x, y, reach, f) => {
+    for (const ox of [-DT, 0, DT]) for (const oy of [-DT, 0, DT]) {
+      const X = x + ox, Y = y + oy;
+      if (X < -reach || Y < -reach || X > DT + reach || Y > DT + reach) continue;
+      c.setTransform(DS, 0, 0, DS, X * DS, Y * DS); f();
+    }
+  };
+  for (let i = 0; i < 1500; i++) {
+    const r = 0.08 + 0.7 * rng() ** 5, a = rng() * 7, k = 5 + (rng() * 5 | 0), v = 90 + rng() * 165, x = rng() * DT, y = rng() * DT;
+    const pts = Array.from({ length: k }, (_, j) => [a + (j / k) * 6.283, r * (0.55 + 0.75 * rng())]);
+    const squash = 0.5 + rng() * 0.5;
+    wrap(x, y, 3, () => {
+      c.beginPath();
+      for (const [t, q] of pts) c.lineTo(Math.cos(t) * q, Math.sin(t) * q * squash);
+      c.closePath(); c.fillStyle = `rgb(${v},${rng() ** 6 * 255},0)`; c.fill();
+    });
+  }
+  for (let i = 0; i < 46; i++) {
+    let x = rng() * DT, y = rng() * DT, a = rng() * 7, b = (rng() - 0.5) * 0.12;
+    const n = 14 + rng() ** 2 * 60, pts = [[0, 0]]; let px = 0, py = 0;
+    for (let j = 0; j < n; j++) { b += (rng() - 0.5) * 0.09; b *= 0.93; a += b; px += Math.cos(a) * 0.42; py += Math.sin(a) * 0.42; pts.push([px, py]); }
+    const w = 0.1 + rng() * 0.09, v = 120 + rng() * 120;
+    // One of them is not an accident: it lies in the gap over the "a".
+    if (i === 0) { x = 427; y = 77; a = -0.5; b = 0.05; }
+    wrap(x, y, 40, () => {
+      c.beginPath(); for (const p of pts) c.lineTo(...p);
+      c.lineWidth = w; c.lineCap = c.lineJoin = "round"; c.strokeStyle = `rgb(${v},${v * 0.12},0)`; c.stroke();
+    });
+  }
+}
+
+// ---------------------------------------------------------------- the darkroom
+const film = document.querySelector("#film");
+const gl = film.getContext("webgl2", { preserveDrawingBuffer: true, antialias: false, alpha: false });
+gl.getExtension("EXT_color_buffer_float"); gl.getExtension("OES_texture_float_linear"); gl.getExtension("EXT_float_blend");
+
+const VS = `#version 300 es
+void main(){ vec2 p = vec2((gl_VertexID<<1)&2, gl_VertexID&2); gl_Position = vec4(p*2.-1.,0,1); }`;
+const program = (fs) => {
+  const p = gl.createProgram();
+  for (const [t, s] of [[gl.VERTEX_SHADER, VS], [gl.FRAGMENT_SHADER, "#version 300 es\nprecision highp float; precision highp int; precision highp sampler2D;\n" + fs]]) {
+    const o = gl.createShader(t); gl.shaderSource(o, s); gl.compileShader(o);
+    if (!gl.getShaderParameter(o, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(o));
+    gl.attachShader(p, o);
+  }
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+  return (u) => {
+    gl.useProgram(p); let unit = 0;
+    for (const [k, v] of Object.entries(u)) {
+      const l = gl.getUniformLocation(p, k); if (!l) continue;
+      if (v instanceof WebGLTexture) { gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, v); gl.uniform1i(l, unit++); }
+      else if (Array.isArray(v)) gl[`uniform${v.length}f`](l, ...v);
+      else if (k[0] === "i") gl.uniform1i(l, v);
+      else gl.uniform1f(l, v);
+    }
+  };
+};
+const texture = (w, h, fmt, min, mag, wrap, src) => {
+  const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+  if (src) { gl.texImage2D(gl.TEXTURE_2D, 0, fmt, gl.RGBA, gl.UNSIGNED_BYTE, src); gl.generateMipmap(gl.TEXTURE_2D); }
+  else gl.texStorage2D(gl.TEXTURE_2D, 1, fmt, w, h);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, min); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, mag);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrap); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wrap);
+  return t;
+};
+const target = (w, h, fmt = gl.RGBA16F) => {
+  const t = texture(w, h, fmt, gl.LINEAR, gl.LINEAR, gl.CLAMP_TO_EDGE), f = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, f); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
+  return { t, f, w, h };
+};
+const draw = (to, w, h) => { gl.bindFramebuffer(gl.FRAMEBUFFER, to); gl.viewport(0, 0, w, h); gl.drawArrays(gl.TRIANGLES, 0, 3); };
+
+const NOISE = `
+uint pcg(uint v){ uint s = v*747796405u+2891336453u; uint w = ((s>>((s>>28u)+4u))^s)*277803737u; return (w>>22u)^w; }
+float h1(uvec2 p){ return float(pcg(p.x+pcg(p.y)))/4294967296.; }
+float vn(vec2 p){ vec2 i=floor(p), f=p-i; f=f*f*(3.-2.*f); uvec2 u=uvec2(ivec2(i)+65536);
+  return mix(mix(h1(u),h1(u+uvec2(1,0)),f.x), mix(h1(u+uvec2(0,1)),h1(u+uvec2(1,1)),f.x), f.y); }
+float fbm(vec2 p){ float a=.5,s=0.; for(int i=0;i<5;i++){ s+=a*vn(p); p=mat2(1.6,1.2,-1.2,1.6)*p+7.3; a*=.5; } return s; }
+`;
+
+// A fingerprint: ridges are the level sets of a distance around a loop's core,
+// and every ridge ending is a phase singularity (add atan at a point and one
+// ridge splits there). Pressed once, then dragged a little.
+const PRINT = 128;
+const printProgram = program(`${NOISE}
+out vec4 o;
+float press(vec2 p){
+  vec2 q = p + 5.*(vec2(fbm(p*.045),fbm(p*.045+31.))-.5);
+  float y = q.y+9.; float d = length(vec2(q.x*(1.+.12*smoothstep(0.,40.,-y)), y>0. ? y : y*.30));
+  float ph = 6.2832*d/1.95;
+  for(int i=0;i<26;i++){ uvec2 k=uvec2(i,77); vec2 m=(vec2(h1(k),h1(k+9u))-.5)*vec2(58.,84.); ph += (i%2==0?1.:-1.)*atan(q.y-m.y,q.x-m.x); }
+  float r = .5+.5*cos(ph);
+  float e = length(p/vec2(29.,41.)); e += .22*(fbm(p*.09+3.)-.5);
+  float load = smoothstep(1.02,.72,e)*(.35+1.1*smoothstep(.28,.66,fbm(p*.07+11.)));
+  float pores = smoothstep(.30,.0,length(fract(vec2(atan(q.x,y)*d*.42, d/1.95))-.5))*.5;
+  return load*clamp(smoothstep(.30,.75,r+.35*(fbm(p*.6)-.5))-pores*.6+.10,0.,1.);
+}
+void main(){
+  vec2 p = (gl_FragCoord.xy/1024.-.5)*${PRINT}.;
+  float v = press(p), s = 0.;
+  for(int i=1;i<=22;i++){ float t=float(i)/22.; s += press(p-vec2(17.,6.)*t)*(1.-t); }
+  o = vec4(clamp(v*.8+s*.045,0.,1.));
+}`);
+const printTex = (() => {
+  const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t); gl.texStorage2D(gl.TEXTURE_2D, 11, gl.R8, 1024, 1024);
+  const f = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, f); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
+  printProgram({}); draw(f, 1024, 1024);
+  gl.bindTexture(gl.TEXTURE_2D, t); gl.generateMipmap(gl.TEXTURE_2D);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  return t;
+})();
+const pageTex = texture(PW, PH, gl.SRGB8_ALPHA8, gl.LINEAR_MIPMAP_LINEAR, gl.LINEAR, gl.CLAMP_TO_EDGE, page);
+const dustTex = texture(0, 0, gl.RGBA8, gl.LINEAR_MIPMAP_LINEAR, gl.LINEAR, gl.REPEAT, dust);
+
+const expose = program(`${NOISE}
+uniform sampler2D page, dustT, printT;
+uniform vec2 res, focus, printAt; uniform vec3 C,R,U,F,fN,printRot;
+uniform float dist, frame, pupil, lateral, axial, gap, soft, tail, trap, lights, haze, print, dustK, room, total; uniform vec4 uWin; uniform vec2 uLamp; uniform int iFrom, iCount;
+out vec4 o;
+
+// What the red, green or blue stripe under p emits, 1 on average for white.
+float stripe(vec2 p, int c, float lod){
+  float y = fract(p.y), row = floor(p.y);
+  float x = p.x + .10*(abs(y-.5)-.25)*(mod(row,2.)<1.?1.:-1.);       // IPS chevrons
+  vec2 cell = vec2(floor(x),row), f = vec2(fract(x)*3.-float(c), y);
+  float wide = clamp(lod,0.,1.);
+  vec3 px = lod < .5 ? texelFetch(page, clamp(ivec2(cell),ivec2(0),ivec2(${PW - 1},${PH - 1})), 0).rgb
+                     : textureLod(page, p/vec2(${PW},${PH}), lod).rgb;
+  float on = smoothstep(.06,.14,f.x)*smoothstep(.94,.86,f.x)*smoothstep(.06,.11,y)*smoothstep(.95,.90,y);
+  on *= 1.-smoothstep(.60,.66,f.x)*smoothstep(.76,.80,y);             // the transistor's corner
+  on *= .86+.14*cos((f.x-.5)*18.85);                                   // electrode fingers
+  on *= .94+.12*h1(uvec2(cell)*3u+uint(c));
+  return px[c]*mix(on/.1852, 1., wide);
+}
+
+vec3 roomAt(vec3 r){
+  float a = degrees(atan(r.x,r.z)), e = degrees(asin(clamp(r.y,-1.,1.)));
+  vec3 v = vec3(.0016,.0019,.0026)*(1.+.8*smoothstep(-20.,40.,e));
+  // a window at dusk, two panes by three, half behind a curtain
+  vec2 w = (vec2(a,e)-uWin.xy) / uWin.zw;
+  if (abs(w.x)<1. && abs(w.y)<1.) {
+    vec2 b = abs(fract(vec2(w.x*.5+.5, w.y*.5+.5)*vec2(2.,3.))-.5);
+    float bar = step(b.x,.455)*step(b.y,.465);
+    v += bar*mix(vec3(.05,.14,.40), vec3(.20,.12,.16), smoothstep(.0,-1.,w.y))*(.45+.55*smoothstep(-.9,.5,w.x));
+  }
+  // a lamp in the next room, through a door
+  vec2 l = vec2(a,e)-uLamp;
+  v += vec3(1.,.50,.17)*(.6*exp(-dot(l,l)/16.) + .06*exp(-length(l)/9.));
+  // street lights beyond the window: far behind the focus, so each one is a disc
+  const vec3 WHERE[4] = vec3[4](vec3(4.6,-6.9,1.7), vec3(6.2,-3.9,.6), vec3(-7.3,-1.9,.55), vec3(-4.,5.,.4));
+  const vec3 LAMP[4] = vec3[4](vec3(1.,.46,.08), vec3(1.,.27,.05), vec3(.14,.72,.9), vec3(1.,.80,.52));
+  for (int i=0;i<4;i++) {
+    vec2 k = vec2(a,e) - uWin.xy - WHERE[i].xy;
+    v += lights*LAMP[i]*WHERE[i].z*smoothstep(1.5,.9,length(k*vec2(cos(radians(e)),1.)));
+  }
+  return v;
+}
+
+void main(){
+  uvec2 px = uvec2(gl_FragCoord.xy); uint seed = pcg(px.x+pcg(px.y+4099u));
+  vec4 off = vec4(h1(px),h1(px+7919u),h1(px+15887u),h1(px+27449u));
+  vec3 sum = vec3(0); float wsum = 0.;
+  for(int k=0;k<iCount;k++){
+    int i = iFrom+k;
+    vec4 q = fract(off + float(i)*vec4(.8566748838545029,.7338918566271260,.6287067210378087,.5385972572236101));
+    uint s = pcg(seed+uint(i)*2654435769u); float u1=float(s)/4294967296.; s=pcg(s); float u2=float(s)/4294967296.; s=pcg(s); float u3=float(s)/4294967296.;
+    vec2 filmP = (gl_FragCoord.xy - .5 + q.xy*1.4-.2 - .5*res)/res.x;
+
+    // pupil: nine blades, slightly rounded, brighter at the rim, clipped by the barrel off axis
+    float lr = sqrt(q.z), la = q.w*6.2831853;
+    float blade = cos(3.14159/9.)/cos(mod(la+.3,6.2831853/9.)-3.14159/9.);
+    vec2 l = lr*vec2(cos(la),sin(la))*mix(1.,blade,.75);
+    float w = (.72+.56*lr*lr)*smoothstep(1.04,.98,length(l+filmP*.95));
+    if (w<=0.) { wsum += 1.; continue; }
+
+    vec2 jit = soft*sqrt(-2.*log(u2+1e-7))*vec2(cos(u3*6.2831853),sin(u3*6.2831853));   // no lens and no glass is perfect
+    float r2 = dot(filmP,filmP)*4.; vec3 rgb = vec3(0); vec2 pg, gg; vec3 dg; float lodg;
+    for(int c=1;c<4;c++){ int ch = c%3;                               // green first, it is the reference ray
+      float t = float(ch)-1.;                                          // red -1, green 0, blue +1
+      vec2 f = filmP*(1.-lateral*t*r2 + .02*r2);
+      vec3 d0 = normalize(F*dist + (R*f.x+U*f.y)*frame);
+      float tf = dot(vec3(focus.x,-focus.y,0.)+F*(axial*(t<0.?1.:t>0.?-.8:0.)) - C, fN)/dot(d0,fN);
+      vec3 L = C + (R*l.x+U*l.y)*pupil, d = normalize(C+d0*tf-L);
+      float tp = -L.z/d.z; vec3 p = L+d*tp; vec2 pp = vec2(p.x,-p.y) + jit;
+      float blur = pupil*abs(tp-tf)/tf, lod = log2(max(blur*3.6/sqrt(total), 1e-3));
+      float lit = all(greaterThan(pp,vec2(0.))) && pp.x<${PW}. ? 1. : 0.;
+      rgb[ch] = lit*stripe(pp,ch,lod)*mix(.8,1.,-d.z);
+      if (ch==1) { pg=pp; dg=d; lodg=max(lod,0.); vec3 g = L+d*(gap-L.z)/d.z; gg=vec2(g.x,-g.y); }
+    }
+
+    // finger grease and dust ride on the glass, a little nearer than the light
+    vec2 fp = mat2(printRot.x,printRot.y,-printRot.y,printRot.x)*(gg-printAt)/printRot.z;
+    float grease = print*textureLod(printT, fp/${PRINT}.+.5, lodg+2.).r;
+    float film0 = .10*fbm(vec2(dot(gg,vec2(.94,.34))*.012, dot(gg,vec2(-.34,.94))*.16));   // a sleeve, once
+    vec4 du = textureLod(dustT, gg/${DT}., lodg+2.);
+    float cover = min(1.,dustK*du.r*1.4);
+
+    // light that scatters in the glass: a tight core, a halo, a long tail
+    float reach = u1<1.-tail*3. ? 1.2 : u1<1.-tail ? 7. : 34.;
+    reach *= 1.+1.2*grease;
+    float rad = min(reach*sqrt(u2/(1.0001-u2)), 420.); vec2 dir = vec2(cos(u3*6.2831853),sin(u3*6.2831853));
+    vec3 veil = textureLod(page,(pg+dir*rad)/vec2(${PW},${PH}), max(lodg,log2(max(rad*.6,1.)))).rgb;
+    float gr = grease+film0*.35;
+    rgb = rgb*(1.-.45*grease) + veil*(haze + .62*gr);
+    // Light trapped inside the glass runs sideways until something greasy lets
+    // it out, so prints and dust glow in the colour of whatever is lit nearby.
+    vec3 held = vec3(0);
+    if (gr+cover>.004) held = trap*textureLod(page,(gg-dir*22.*-log(1.-u2*.98))/vec2(1440.,1024.), 3.).rgb;
+    rgb += held*gr;
+
+    vec3 rd = vec3(dg.xy,-dg.z); float fres = .040+.96*pow(1.+dg.z,5.);
+    vec3 rm = room*roomAt(rd);
+    rgb = rgb*(1.-fres) + rm*fres*(1.-.6*grease);
+    // the room rakes across grease and dust
+    vec3 rake = room*vec3(.50,.72,1.2);
+    rgb += rake*.0045*gr;
+    if (cover>.002) {
+      float rd2 = gap*.75*sqrt(u2/(1.0001-u2));
+      vec3 under = textureLod(page,(gg+dir*rd2)/vec2(${PW},${PH}), max(lodg,1.)).rgb;
+      rgb = mix(rgb, under*.55 + held*2.4 + rake*(.05+.4*du.g), cover);
+    }
+    sum += rgb*w; wsum += 1.;
+  }
+  o = vec4(sum, wsum);
+}`);
+
+const resolve = program(`uniform sampler2D src; out vec4 o; void main(){ vec4 s = texelFetch(src, ivec2(gl_FragCoord.xy), 0); o = vec4(s.rgb/s.a,1.); }`);
+const down = program(`uniform sampler2D src; uniform vec2 px; out vec4 o; void main(){ vec2 u=gl_FragCoord.xy*px*2.; vec3 c=texture(src,u).rgb*.5;
+  for(int i=0;i<4;i++){ vec2 d=vec2(i%2,i/2)*2.-1.; c+=texture(src,u+d*px).rgb*.125; } o=vec4(c,1.); }`);
+const up = program(`uniform sampler2D src, add; uniform vec2 px; uniform float mixA; out vec4 o; void main(){ vec2 u=gl_FragCoord.xy*px; vec3 c=vec3(0);
+  for(int y=-1;y<2;y++) for(int x=-1;x<2;x++) c+=texture(src,u+vec2(x,y)*px*2.).rgb*float((2-abs(x))*(2-abs(y)))/16.;
+  o=vec4(mix(texture(add,u).rgb,c,mixA),1.); }`);
+const develop = program(`${NOISE}
+uniform sampler2D src, glow; uniform vec2 res; uniform float exposure, bloom, grain; out vec4 o;
+float gauss(uvec2 p){ return sqrt(-2.*log(h1(p)+1e-7))*cos(6.2831853*h1(p+40503u)); }
+float soft(ivec2 p, int k){ float s=0.,n=0.; for(int y=-1;y<2;y++) for(int x=-1;x<2;x++){ float w=exp(-float(x*x+y*y)*.55); s+=w*gauss(uvec2(p+ivec2(x,y)+8)+uvec2(k*5113)); n+=w*w; } return s/sqrt(n); }
+void main(){
+  ivec2 p = ivec2(gl_FragCoord.xy); vec2 u = gl_FragCoord.xy/res;
+  vec3 x = mix(texelFetch(src,p,0).rgb, texture(glow,u).rgb, bloom)*exposure;
+  x = mat3(.955,.040,.004, .035,.935,.022, .010,.045,.974)*x;           // a sensor's dyes overlap
+  x += vec3(.0012,.0011,.0016);                                        // black that isn't
+  // shot noise goes with the square root of the light, read noise doesn't
+  float y = soft(p,1);
+  vec3 g = vec3(y*.72+.6*soft(p,2), y*.72+.42*soft(p,3), y*.72+.8*soft(p,4));
+  x += grain*g*sqrt(x*.0022+.0000050);
+  x = max(x,0.);
+  float l = dot(x,vec3(.25,.65,.10)); x = max(mix(vec3(l),x,1.12),0.);
+  x = x/pow(1.+pow(x,vec3(3.2)),vec3(1./3.2));                         // straight, then a firm shoulder
+  x = mix(x, x*x*(3.-2.*x), .12);
+  o = vec4(mix(x*12.92, 1.055*pow(x,vec3(1./2.4))-.055, step(.0031308,x)),1.);
+}`);
+
+const rad = (d) => (d * Math.PI) / 180, V = {
+  add: (a, b, k = 1) => a.map((v, i) => v + b[i] * k), dot: (a, b) => a.reduce((s, v, i) => s + v * b[i], 0),
+  cross: (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]],
+  norm: (a) => { const l = Math.hypot(...a); return a.map((v) => v / l); },
+};
+const camera = (p) => {
+  const y = rad(p.yaw), t = rad(p.pitch), out = [-Math.sin(y) * Math.cos(t), Math.sin(t), Math.cos(y) * Math.cos(t)];
+  const C = V.add([p.look[0], -p.look[1], 0], out, p.dist), F = out.map((v) => -v);
+  let R = V.norm(V.cross(F, [0, 1, 0])), U = V.cross(R, F);
+  const a = rad(p.roll), c = Math.cos(a), s = Math.sin(a);
+  [R, U] = [V.add(R.map((v) => v * c), U, s), V.add(U.map((v) => v * c), R, -s)];
+  // The focal plane meets the panel along a line through p.focus, p.line degrees
+  // down from the text's own direction. p.lean swings it about that line, from
+  // square to the lens (0) to flat on the panel (1).
+  const l = rad(p.line), along = [Math.cos(l), -Math.sin(l), 0], sq = V.norm(V.add(out, along, -V.dot(out, along)));
+  const fN = V.norm(V.add(sq.map((v) => v * (1 - p.lean)), [0, 0, 1], p.lean));
+  return { C, R, U, F, fN };
+};
+const settle = async () => {
+  const f = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0); gl.flush();
+  while (gl.clientWaitSync(f, 0, 0) === gl.TIMEOUT_EXPIRED) await new Promise((r) => { const m = new MessageChannel(); m.port1.onmessage = r; m.port2.postMessage(0); });
+  gl.deleteSync(f);
+};
+
+window.shoot = async (over = {}, name) => {
+  const p = { ...P, ...over }, t0 = performance.now();
+  film.width = p.w; film.height = p.h;
+  const sum = target(p.w, p.h, gl.RGBA32F), hdr = target(p.w, p.h), cam = camera(p);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, sum.f); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+  const u = {
+    page: pageTex, dustT: dustTex, printT: printTex, res: [p.w, p.h], ...cam, focus: p.focus, dist: p.dist, frame: p.frame, pupil: p.pupil,
+    lateral: p.lateral, axial: p.axial, gap: p.gap, soft: p.soft, tail: p.tail, trap: p.trap, lights: p.lights, haze: p.haze, print: p.print, dustK: p.dust, room: p.room, total: p.spp,
+    printAt: p.printAt, printRot: [Math.cos(rad(p.printRot[0])), Math.sin(rad(p.printRot[0])), p.printRot[1]], uWin: p.win, uLamp: p.lamp,
+  };
+  const step = p.w > 1300 ? 4 : 8;
+  for (let i = 0; i < p.spp; i += step) {
+    gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE);
+    expose({ ...u, iFrom: i, iCount: step }); draw(sum.f, p.w, p.h);
+    gl.disable(gl.BLEND);
+    await settle();
+    document.title = `${i + step}/${p.spp}`;
+  }
+  resolve({ src: sum.t }); draw(hdr.f, p.w, p.h);
+  const chain = [hdr], ups = [];
+  for (let i = 0; i < 8; i++) {
+    const a = chain.at(-1), b = target(Math.max(1, a.w >> 1), Math.max(1, a.h >> 1));
+    down({ src: a.t, px: [1 / a.w, 1 / a.h] }); draw(b.f, b.w, b.h); chain.push(b);
+  }
+  let glow = chain.at(-1);
+  for (let i = chain.length - 2; i > 0; i--) {
+    const a = chain[i], b = target(a.w, a.h); ups.push(b);
+    up({ src: glow.t, add: a.t, px: [1 / a.w, 1 / a.h], mixA: 0.62 }); draw(b.f, b.w, b.h); glow = b;
+  }
+  develop({ src: hdr.t, glow: glow.t, res: [p.w, p.h], exposure: p.exposure, bloom: p.bloom, grain: p.grain }); draw(null, p.w, p.h);
+  await settle();
+  for (const x of [sum, ...chain, ...ups]) { gl.deleteTexture(x.t); gl.deleteFramebuffer(x.f); }
+  if (name) {
+    const blob = await new Promise((r) => film.toBlob(r, "image/png"));
+    await fetch(`/shot/${name}.png`, { method: "POST", body: blob });
+  }
+  return `${name ?? "shot"} ${p.w}x${p.h} ${p.spp}spp ${Math.round(performance.now() - t0)}ms err ${gl.getError()}`;
+};
+window.pageCanvas = page;
+// Which way the glass looks from a point of the frame (0..1), and where on the
+// panel that point is. For placing the window, the lamp and the fingerprint.
+window.gaze = (over, x, y) => {
+  const p = { ...P, ...over }, { C, R, U, F } = camera(p), W = p.frame;
+  const d = V.norm(V.add(V.add(F.map((v) => v * p.dist), R, (x - 0.5) * W), U, (0.5 - y) * W * p.h / p.w)), t = -C[2] / d[2];
+  return [Math.atan2(d[0], -d[2]) * 57.2958, Math.asin(d[1]) * 57.2958, C[0] + d[0] * t, -C[1] - d[1] * t].map((v) => +v.toFixed(1));
+};
+
+if (new URLSearchParams(location.search).has("wait")) document.title = "loaded";
+else { console.log(await shoot({}, "panel")); document.title = "ready"; }
+</script>
+</html>

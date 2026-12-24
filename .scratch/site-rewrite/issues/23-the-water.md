@@ -61,6 +61,62 @@ height-only change (the iOS URL bar) re-hangs the frame and keeps the
 water, only a real width change rebuilds the columns; `dpr` is re-read on
 every re-size. `bun run verify` green.
 
+## Fifth build (dec 23, overnight) — the tears are the water — awaiting jass
+
+jass: "the 404 screen, the crying, the water, we can literally do physics in
+there right now. Go ahead and actually do it." So the water is a volume now:
+3D particles (PIC/FLIP, WebGPU compute, no library) in a slab about 120px
+deep, ray-marched over the page. It lives in `src/scripts/flood/`; the third
+build is untouched underneath it as the WebGL2 fallback, and the first under
+that.
+
+What changed for the reader:
+- **The crying fills the page.** Nothing appears from below any more. The 😔
+  wells up, one tear swells and lets go, then sobbing, then two fountains, and
+  the volume that leaves the eyes is the volume in the tank. Floor to 80% in
+  about 85 seconds.
+- **The page is in the tank.** The monitor floats, the digits lose their
+  screws, links and words lift off once drowned. All of it is the real DOM
+  moved by transforms, so a floating link is a link. Grab and throw anything.
+- **It can be stopped** (WCAG 2.2.2). A plug on a bead chain, or Escape. The
+  tank drains, everything goes home, one last tear, and the page is
+  byte-for-byte what the server sent. A second Escape skips to that.
+- **Tilt and shake** are real gravity now, and on a desktop dragging the
+  browser window sloshes the tank.
+
+**Overturned:** "still never drowns the page". It goes to 80% on purpose,
+because the words float instead of drowning, and there is a plug.
+
+Two engines were built side by side against one contract and judged on
+identical scenes. The other was a 2D FLIP cross-section at 5px cells
+("glass", in history up to 7baa7c5). It had the finer splashes and foam. It
+lost because its silhouette read as cut paper next to a surface with real
+depth, and its deep water would not lie still.
+
+Numerics scars, for next time:
+1. **A deep tank can make its own energy.** Both engines shook themselves apart
+   at 70 to 80% full on a phone, with no input at all. In the 3D one the
+   density correction outran the pressure solver. In the 2D one the culprit was
+   over-relaxation too close to 2 for the number of sweeps: at 64 sweeps, 1.984
+   (the textbook best for that depth) left 17 to 75 px/s of shaking, 1.95 left
+   under 3.3. Tie solver work to depth in cells, never to the quality tier.
+   Test: fill to 75%, touch nothing, read rms speed for ten seconds.
+2. **Tiers may only shed pixels.** Fewer pressure iterations is not "lower
+   quality", it is a different, worse liquid.
+3. **`tsc -p .` checked nothing** for an hour: it stops at a config warning.
+   `astro check` is the truth.
+4. **`requestAdapter()` can take many seconds** on a busy machine, so the fuse
+   gives it six and then falls back.
+5. **Test the calm tank with the monitor against a wall**, not only in the
+   middle. In the middle it sits on the still point of the tank's own
+   three-second slosh and everything settles. At a wall its bobbing feeds that
+   slosh, and the tank ran at about 40px/s for ever. Water that has been left
+   alone for two seconds now loses a little speed (`rest` in
+   `engine-volume.ts`): 3 to 11px/s in the same spot.
+6. **A throw starts behind the hand.** The link trails the pointer, so it
+   passes under it on the way out, and was caught there by the rule that makes
+   links wait for a reaching mouse.
+
 ## Fourth build (aug 28) — compute shaders on vgpu — REVERTED same day
 
 jass compared it against the third build and preferred the third: "that

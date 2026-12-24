@@ -1,106 +1,169 @@
 /**
- * THE TOY SLAPS BACK (ticket 21, the ass row). ass is a soft-body slap toy
- * whose foley engine synthesizes every thwack on the spot — nothing sampled,
- * nothing shipped. So the row's sound is made the way the product makes it:
- * no asset, no fetch, a slap built from three physical layers —
+ * THE TOY SLAPS BACK (ticket 21, the ass row), now with the half you can see.
+ * ass is a soft-body slap toy: museum-grade physics lavished on the dumbest
+ * possible subject, with total sincerity. Here the subject is five characters
+ * of punctuation, and the soft body is the paper they are printed on.
  *
- *   the hand — a pinch of noise through a bandpass whose center falls fast,
- *              because the crack of a slap is broadband for only an instant
- *              before the surface swallows the highs;
- *   the body — a sine that drops pitch hard and dies, the hollow thump of
- *              something soft taking the hit;
- *   the jiggle — a faint low wobble trailing after, because a soft body
- *                keeps moving for a beat once the hand has left.
+ * This file is only the door. It says what a press was; ass-slap-act.ts does
+ * everything else, and is not fetched until someone reaches for the row.
  *
- * Whisper tier, non-negotiable: dwell is the reader leaning in, not asking,
- * and the ladder says leaning gets a whisper. The bus owns the gate, the
- * mute and the mouth — before the first real gesture, muted, or in a hidden
- * tab, play() is a no-op and this module does not ask twice. It replays on
- * re-dwell and on every tap of the description — the deliberate entry, and
- * on touch the only one — because a slap toy that only slapped once would
- * be a defective unit. The tap is itself the wake gesture (the bus wakes on
- * pointerup, the click lands after), so even the very first tap sounds.
- *
- * Reduced motion: friend.ts never runs the act, so the audio dies with it.
- * No `still` — the honest static form of a slap is a toy at rest, which is
- * silence, which the page already has — and so no registration either: a
- * row whose tap can never do anything must not wear the cursor that says
- * it can.
+ * `entry()` keeps the dwell and the affordance. The press is ours, because a
+ * slap needs to know where it landed and how long it was held, and a click
+ * knows neither. A key can be held too, so Enter and Space wind up and let go
+ * the same way, and pressing again is another slap, not the way out: Escape
+ * and Tab are that. A screen reader's click is a slap, and its second one ends
+ * it, like any other row. Reduced motion is not registered: the honest still
+ * form of a slap is a page at rest, which the page already has.
  */
-import { entry } from "@/scripts/friend";
-import { play } from "@/scripts/sound";
+import { entry, isOccupied, near } from "@/scripts/friend";
+import type { Press } from "./ass-slap-act";
 
-/* Internal levels are staged so the mix peaks near 1.0 into the bus's gain
-   node — the tier is the only volume knob, and it isn't ours. */
-function slap(ctx: AudioContext, out: GainNode): void {
-  const t = ctx.currentTime;
-
-  /* the hand: 90ms of noise, bandpass sweeping 1800 → 500 Hz in 60ms. */
-  const noise = ctx.createBuffer(
-    1,
-    Math.ceil(ctx.sampleRate * 0.09),
-    ctx.sampleRate,
-  );
-  const data = noise.getChannelData(0);
-  for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
-  const crack = ctx.createBufferSource();
-  crack.buffer = noise;
-  const band = ctx.createBiquadFilter();
-  band.type = "bandpass";
-  band.Q.value = 0.9;
-  band.frequency.setValueAtTime(1800, t);
-  band.frequency.exponentialRampToValueAtTime(500, t + 0.06);
-  const crackGain = ctx.createGain();
-  crackGain.gain.setValueAtTime(0.7, t);
-  crackGain.gain.exponentialRampToValueAtTime(0.001, t + 0.08);
-  crack.connect(band).connect(crackGain).connect(out);
-  crack.start(t);
-
-  /* the body: 190 → 52 Hz in 70ms, gone by 130. The thump IS the slap; the
-     noise above only sells the attack. */
-  const thump = ctx.createOscillator();
-  thump.type = "sine";
-  thump.frequency.setValueAtTime(190, t);
-  thump.frequency.exponentialRampToValueAtTime(52, t + 0.07);
-  const thumpGain = ctx.createGain();
-  thumpGain.gain.setValueAtTime(1, t);
-  thumpGain.gain.exponentialRampToValueAtTime(0.001, t + 0.13);
-  thump.connect(thumpGain).connect(out);
-  thump.start(t);
-  thump.stop(t + 0.14);
-
-  /* the jiggle: a 68 Hz sine, pitch-wobbled at 9 Hz with the wobble depth
-     itself settling — the oscillation damping out. Swells in under the
-     thump's tail, fades by 420ms. A tenth the level of the hit: a hint,
-     not a second sound. */
-  const wobble = ctx.createOscillator();
-  wobble.type = "sine";
-  wobble.frequency.value = 68;
-  const lfo = ctx.createOscillator();
-  lfo.type = "sine";
-  lfo.frequency.value = 9;
-  const depth = ctx.createGain();
-  depth.gain.setValueAtTime(14, t);
-  depth.gain.linearRampToValueAtTime(2, t + 0.4);
-  lfo.connect(depth).connect(wobble.frequency);
-  const wobbleGain = ctx.createGain();
-  wobbleGain.gain.setValueAtTime(0.0001, t);
-  wobbleGain.gain.exponentialRampToValueAtTime(0.1, t + 0.09);
-  wobbleGain.gain.exponentialRampToValueAtTime(0.0001, t + 0.42);
-  wobble.connect(wobbleGain).connect(out);
-  wobble.start(t);
-  wobble.stop(t + 0.45);
-  lfo.start(t);
-  lfo.stop(t + 0.45);
-}
+type Act = typeof import("./ass-slap-act");
 
 export function register(): void {
   const row = document.querySelector('[data-entry="ass"]');
-  if (!row) return;
+  const handle = row?.querySelector<HTMLElement>(":scope > a + span");
+  if (!row || !handle) return;
   if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+
+  let act: Act | undefined;
+  let coming: Promise<Act> | undefined;
+  const load = (): Promise<Act> =>
+    (coming ??= import("./ass-slap-act").then(
+      (m) => (act = m),
+      (e: unknown) => {
+        coming = undefined;
+        throw e;
+      },
+    ));
+  const pass = (): void => {};
+
+  /** Hand it over once the act is here, unless the reader has left by then. */
+  const go = (then: (m: Act) => void): void => {
+    if (act) return then(act);
+    const off = new AbortController();
+    const gone = { capture: true, signal: off.signal };
+    addEventListener(
+      "keydown",
+      (e) => (e.key === "Escape" || e.key === "Tab") && off.abort(),
+      gone,
+    );
+    addEventListener(
+      "pointerdown",
+      (e) => row.contains(e.target as Node) || off.abort(),
+      gone,
+    );
+    load().then((m) => {
+      if (off.signal.aborted) return;
+      off.abort();
+      if (!others()) then(m);
+    }, pass);
+  };
+
+  let over = false;
+  let held = false;
+  let upAt = -1e4;
+  let clicked = false;
+
+  /* Another act may have the stage, or be giving it up under this very press.
+     Asked on the way down and before anyone can end anything: this listener is
+     older than every act's. */
+  let taken = false;
+  const others = (): boolean => isOccupied() && !act?.mine();
+  addEventListener("pointerdown", () => (taken = others()), true);
+
+  row.addEventListener("pointerenter", () => (over = true));
+  near(row, () => void load().then((m) => m.warm(), pass));
+  row.addEventListener("pointerleave", () => (over = false));
+  handle.addEventListener("focus", () => void load().catch(pass));
+  /* A held mouse would drag out a selection, and drop the reader's own. */
+  handle.addEventListener("mousedown", (e) => {
+    if (e.button === 0) e.preventDefault();
+  });
+  handle.addEventListener("contextmenu", (e) => {
+    if (held) e.preventDefault();
+  });
+  /* A thumb may still scroll from here. It may not zoom, or select. */
+  handle.style.touchAction = "manipulation";
+  if (matchMedia("(hover: none)").matches)
+    handle.style.cssText +=
+      "-webkit-user-select:none;user-select:none;-webkit-touch-callout:none";
+
+  /** A press has begun. Returns what to call when it is let go. */
+  const down = (p: Omit<Press, "at">): ((up: Press["up"]) => void) => {
+    const press: Press = { ...p, at: performance.now() };
+    held = true;
+    go((m) => m.press(press, handle));
+    return (up) => {
+      held = false;
+      upAt = performance.now();
+      press.up = up;
+      press.done?.();
+    };
+  };
+
+  handle.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 || !e.isPrimary || held || taken) return;
+    const { clientX: x, clientY: y, pointerId } = e;
+    const done = down({ x, y, touch: e.pointerType === "touch" });
+    const off = new AbortController();
+    const up = (u: PointerEvent): void => {
+      if (u.pointerId !== pointerId) return;
+      off.abort();
+      done(
+        u.type === "pointerup"
+          ? { x: u.clientX, y: u.clientY, at: performance.now() }
+          : null,
+      );
+    };
+    addEventListener("pointerup", up, { signal: off.signal });
+    addEventListener("pointercancel", up, { signal: off.signal });
+  });
+
+  /* Before `entry()`, whose own keys stand down for a handled one. */
+  handle.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    if (e.ctrlKey || e.metaKey || e.altKey || others()) return;
+    e.preventDefault();
+    if (e.repeat || held) return;
+    const done = down({ x: 0, y: 0, touch: false, key: true });
+    const off = new AbortController();
+    const { signal } = off;
+    addEventListener(
+      "keyup",
+      (u) => {
+        if (u.key !== e.key) return;
+        off.abort();
+        done({ x: 0, y: 0, at: performance.now() });
+      },
+      { signal },
+    );
+    for (const [on, name] of [
+      [handle, "blur"],
+      [window, "blur"],
+    ] as const)
+      on.addEventListener(name, () => (off.abort(), done(null)), { signal });
+  });
+
+  handle.addEventListener("click", (e) => (clicked = !e.detail));
+
   entry({
     el: row,
     sound: true,
-    act: () => play({ tier: "whisper", synth: slap }),
+    act: () => {
+      /* A click with no press behind it is a screen reader's. */
+      if (clicked) {
+        clicked = false;
+        const at = { x: 0, y: 0 };
+        down({ ...at, touch: false, key: true })({
+          ...at,
+          at: performance.now(),
+        });
+        return;
+      }
+      /* The click at the end of a press that was already a slap. */
+      if (held || performance.now() - upAt < 700) return;
+      go((m) => over && m.dwell(handle, () => over));
+    },
   });
 }

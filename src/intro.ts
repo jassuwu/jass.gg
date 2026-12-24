@@ -47,9 +47,11 @@
  * summary. It should not go last either; the end of the header belongs to a
  * closer aimed at the reader, not to another claim about jass.
  *
- * THE AGENTS LINE HAS A LOAD-BEARING SUBSTRING. agents-gag.ts finds "agents"
- * and "mostly the former" by literal text match and drags a ghost selection
- * across the phrase; edit either and the gag silently disappears. "mostly the
+ * THE AGENTS ACT HAS LOAD-BEARING SUBSTRINGS. agents-gag.ts finds "agents" by
+ * literal text match and picks up "toys", "useful things", "excited", "scared"
+ * and "mostly the former"; edit any of them away and the act silently
+ * disappears ("devs come thank you for" is used too, but only on short screens
+ * and only if it is there). "mostly the
  * former" survived a rewrite pass for exactly this reason — the spoken-register
  * alternative ("mostly excited") read warmer but deleted the gag's target, and
  * jass chose the gag. "excited & scared BY" (not "of") is the one word that
@@ -161,9 +163,16 @@ export const CLOSER_ASIDE = "(im just tryna to find ma ppl)";
 export const SOURCE_NOTE: string = "hi. it's mostly just html.";
 
 /**
- * What search results and link previews show. It is the intro's first sentence,
- * taken rather than restated, so it cannot drift from the paragraph it is a
+ * What search results and link previews lead with. It is the intro's first
+ * sentence, taken rather than restated, so it cannot drift from the paragraph it is a
  * sentence of. Safe on this copy specifically: it is plain lowercase prose with
  * no abbreviations, so the first ". " is the first sentence break.
  */
 export const TAGLINE = `${INTRO.split(". ")[0]}.`;
+
+/**
+ * The line under the title in a search result or an unfurled link, where the
+ * title is already TAGLINE. The next two sentences of the intro, so the pair
+ * reads as the paragraph does and neither says what the other said.
+ */
+export const SUMMARY = `${INTRO.split(". ").slice(1, 3).join(". ")}.`;

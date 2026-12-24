@@ -1,27 +1,46 @@
 ---
-import Font from "astro/components/Font.astro";
-import Analytics from "@vercel/analytics/astro";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 
+import Analytics from "@/components/Analytics.astro";
 import { USERNAMES } from "@/constants";
 import { SOURCE_NOTE } from "@/intro";
+import hand from "@/fonts/cut/hand.woff2?url";
+import machine from "@/fonts/cut/machine.woff2?url";
 import "@/styles/global.css";
 
 interface Props {
   title: string;
   description?: string;
+  /** What a link preview leads with, when that isn't the title. iMessage and X
+   * show nothing else beside the picture, and the address is printed anyway. */
+  shareTitle?: string;
+  /** The photograph, in public/, and what it shows for someone who can't see
+   * it. Made in .scratch/overnight/cards/. */
+  card: { src: string; alt: string };
   /** The 404 sets this: the status code already keeps it out of the index,
    * but a crawler that reaches the page some other way gets told directly. */
   noindex?: boolean;
 }
 
-const { title, description, noindex } = Astro.props;
+const { title, description, noindex, card, shareTitle = title } = Astro.props;
 
 // Absolute, because a link preview is fetched by a crawler that has no page to
 // resolve a relative URL against. `Astro.site` is set in astro.config.mjs, so
 // these throw at build time if it is ever removed — which is the right failure,
 // loudly at build rather than silently in a Discord embed.
 const canonical = new URL(Astro.url.pathname, Astro.site);
-const ogImage = new URL("/og.png", Astro.site);
+
+// Chat apps keep a card by its URL and are slow to look again. The query is the
+// file's own hash, so a new picture has a new address and nothing else does.
+const ogImage = new URL(card.src, Astro.site);
+ogImage.searchParams.set(
+  "v",
+  createHash("sha256")
+    .update(readFileSync(`public${card.src}`))
+    .digest("hex")
+    .slice(0, 8),
+);
 ---
 
 <!doctype html>
@@ -41,19 +60,50 @@ const ogImage = new URL("/og.png", Astro.site);
     sixteen pixels wide, so the tile does the recognising and the letter is a
     bonus at larger sizes.
 
-    SVG first for every current browser; the 32px PNG is the fallback for the
-    ones that predate SVG favicons. The apple-touch-icon exists because iOS's
+    SVG first for every current browser. The PNG is for the ones that predate SVG
+    favicons and for Google, whose list of formats has no SVG in it and which
+    asks for more than 48px. The apple-touch-icon exists because iOS's
     Add-to-Home-Screen does ask for one — without it the home-screen tile is a
     page screenshot, and the lime tile was built to do the recognising at
     exactly these sizes. */
     }
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <link rel="icon" href="/favicon.png" sizes="32x32" />
+    <link rel="icon" href="/favicon.png" sizes="96x96" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <title>{title}</title>
     {description && <meta name="description" content={description} />}
-    {noindex && <meta name="robots" content="noindex" />}
-    <link rel="canonical" href={canonical} />
+    {
+      /* A 404 has no address of its own: it is whatever somebody mistyped. So it
+    says noindex and nothing else, where a canonical would contradict it. A page
+    that does have one also says where its Markdown is, and what covers the
+    site for an agent (llmstxt.org). */
+    }
+    {
+      noindex ? (
+        <meta name="robots" content="noindex" />
+      ) : (
+        <>
+          <link rel="canonical" href={canonical} />
+          <link rel="alternate" type="text/markdown" href="/index.md" />
+          <link rel="describedby" href="/llms.txt" />
+        </>
+      )
+    }
+    {
+      /* The browser's own bar in the page's own colour, so on a phone the paper
+    runs to the top of the glass. `--color-background`, twice, in hex because
+    the bar is painted by things that don't speak oklch. */
+    }
+    <meta
+      name="theme-color"
+      content="#fff"
+      media="(prefers-color-scheme:light)"
+    />
+    <meta
+      name="theme-color"
+      content="#0a0a0a"
+      media="(prefers-color-scheme:dark)"
+    />
 
     {
       /* The card. Most people meet this site as a link pasted into Discord or
@@ -61,46 +111,42 @@ const ogImage = new URL("/og.png", Astro.site);
     is — and until now there were no `og:` tags at all, which meant the preview
     was whatever the crawler scraped by accident.
 
-    Title and description are the page's own, not a second set written for
+    Title and description are the page's own words, not a second set written for
     crawlers; a preview that says something the page doesn't is the same stale
-    second voice the meta description used to be.
+    second voice the meta description used to be. `/` leads with the intro's
+    first sentence, because iMessage and X print one line and the address, and
+    "jass.gg" over "jass.gg" is a line wasted.
 
-    The image repeats neither of them. Both platforms render title and
-    description as text beside the card, so the card carries only what text
-    can't: the wordmark. Width and height are declared so Discord lays the embed
-    out from the markup instead of blocking on the image. */
+    The image repeats neither of them. Width and height are declared so Discord
+    lays the embed out from the markup instead of blocking on the image. */
     }
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="jass.gg" />
-    <meta property="og:url" content={canonical} />
-    <meta property="og:title" content={title} />
+    {!noindex && <meta property="og:url" content={canonical} />}
+    <meta property="og:title" content={shareTitle} />
     {description && <meta property="og:description" content={description} />}
     <meta property="og:image" content={ogImage} />
-    <meta property="og:image:type" content="image/png" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
-    <meta property="og:image:alt" content="jass.gg" />
+    <meta property="og:image:alt" content={card.alt} />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:creator" content={`@${USERNAMES.TWITTER}`} />
 
     {
-      /* Preload only what renders above the fold. Bare `preload` preloads every
-    variant, including faces nothing uses. Excalifont sets the wordmark — the
-    largest text on the page — so it is preloaded whole. */
+      /* Two preloads, for the two faces above the fold that are files. The paper
+    is not here because it is not a request: it is inlined in the stylesheet,
+    and the stylesheet is inlined in this page (see scripts/fonts.py and
+    astro.config.mjs). `crossorigin` is required even on our own origin, or the
+    browser fetches each one twice. */
     }
-    <Font
-      cssVariable="--font-baskervville"
-      preload={[{ weight: 400, style: "normal" }]}
+    <link
+      rel="preload"
+      href={machine}
+      as="font"
+      type="font/woff2"
+      crossorigin
     />
-    {
-      /* Preloaded despite being a decoration, because it is 676 bytes and it
-    sets two glyphs in the first paragraph. Left to load on demand it would
-    swap in late, and a late swap on an ampersand is the one flash you would
-    actually watch happen. */
-    }
-    <Font cssVariable="--font-ampersand" preload />
-    <Font cssVariable="--font-ioskeley" preload={[{ weight: 400 }]} />
-    <Font cssVariable="--font-excalifont" preload />
+    <link rel="preload" href={hand} as="font" type="font/woff2" crossorigin />
   </head>
   <body>
     {
@@ -131,9 +177,32 @@ const ogImage = new URL("/og.png", Astro.site);
     Vercel serves the beacon from this origin — `/_vercel/insights/script.js` —
     which is the whole reason it is here rather than PostHog. A first-party path
     is not what adblockers hunt for, and the audience for this site blocks
-    third-party analytics at a much higher rate than average. It also does
+    third-party analytics at a much higher rate than average. It also renders
     nothing at all off Vercel, so local dev and any future host stay silent. */
     }
     <Analytics />
+
+    {
+      /* The next page, fetched early by the browsers that can (Chrome and Edge;
+    the rest ignore it). `/` is the only link inside the site and only the 404
+    has it, so it is fetched as soon as it looks likely. The projects on their
+    own subdomains wait for the finger to land: "moderate" on a phone means
+    "it is on screen", and a page nobody has touched asks other hosts for
+    nothing. Prefetch and not prerender, because the wordmark signs itself on
+    load and somebody should be there to see it. */
+    }
+    <script
+      is:inline
+      type="speculationrules"
+      set:html={JSON.stringify({
+        prefetch: [
+          { where: { href_matches: "/" }, eagerness: "moderate" },
+          {
+            where: { href_matches: "https://*.jass.gg/*" },
+            eagerness: "conservative",
+          },
+        ],
+      })}
+    />
   </body>
 </html>

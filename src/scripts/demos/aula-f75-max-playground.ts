@@ -33,7 +33,7 @@
  * with the motion removed is one frame pretending, and a bare row must not
  * grow a cursor that promises it.
  */
-import { easyOut, entry, occupy } from "@/scripts/friend";
+import { easyOut, entry, near, occupy, scenery } from "@/scripts/friend";
 
 const SRC = "/demos/aula-f75-max-playground.mp4";
 /* The clip's own shape, so the box is sized before any metadata lands. */
@@ -123,6 +123,7 @@ export function register(): void {
       "display:block;width:100%;height:100%;object-fit:contain;";
     video.addEventListener("error", () => {
       dead = true;
+      row.removeAttribute("data-acts");
       end();
     });
     video.addEventListener("ended", () => {
@@ -145,8 +146,7 @@ export function register(): void {
     live = true;
     release = occupy();
 
-    box = document.createElement("div");
-    box.setAttribute("aria-hidden", "true");
+    box = scenery(document.createElement("div"));
     box.style.cssText =
       "position:absolute;z-index:10;background:oklch(0.145 0 0);" +
       "pointer-events:none;overflow:hidden;";
@@ -195,19 +195,8 @@ export function register(): void {
     if (!live) wanted = false;
   });
 
-  /* The clip arrives on intent: entering the section is the hover reader's
-     promise made early; the first completed gesture anywhere is the touch
-     reader's. */
-  (row.closest("section") ?? row).addEventListener(
-    "pointerenter",
-    () => void load(),
-    { once: true },
-  );
-  const warmUp = (): void => {
-    void load();
-    removeEventListener("pointerup", warmUp, true);
-  };
-  if (!pointerish.matches) addEventListener("pointerup", warmUp, true);
+  /* The clip arrives on intent: a mouse stopping on the row, or a press. */
+  near(row, () => void load());
 
   entry({
     el: row,

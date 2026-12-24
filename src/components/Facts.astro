@@ -1,0 +1,84 @@
+---
+/* The page as structured data, for search engines. It goes at the end of the
+   body because nothing that paints needs it, and it is built from the same
+   collection the lists render, so it can't drift from them.
+
+   What it claims is what the page says. The name is `jass` because that is the
+   name on the page; the full one is in the résumé, and putting it here would
+   attach it to search results for this site, which is jass's call. No dates on
+   the projects either: `date` in the collection sorts them and nothing else
+   (ass is in the future so it stays first), so it would be a lie here.
+
+   ProfilePage and WebSite are the two Google does something with: who the page
+   is about, and the site's name above a result. Its carousel doesn't take
+   lists of code, so the project lists earn no decoration there. They are for
+   everything else that reads schema.org. */
+import { SOCIALS, USERNAMES } from "@/constants";
+import { TAGLINE } from "@/intro";
+import { LAST_TOUCHED } from "@/last-touched";
+import { getSections } from "@/site-text";
+
+const home = new URL("/", Astro.site).href;
+const id = (name: string) => `${home}#${name}`;
+const jass = { "@id": id("jass") };
+const sections = await getSections();
+
+const graph = {
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "WebSite",
+      "@id": id("site"),
+      url: home,
+      name: "jass.gg",
+      alternateName: "jass",
+      inLanguage: "en",
+      publisher: jass,
+    },
+    {
+      "@type": "ProfilePage",
+      "@id": id("page"),
+      url: home,
+      name: "jass.gg",
+      isPartOf: { "@id": id("site") },
+      dateModified: LAST_TOUCHED.date.toISOString(),
+      mainEntity: jass,
+      mentions: sections.map((s) => ({ "@id": id(s.id) })),
+    },
+    {
+      "@type": "Person",
+      ...jass,
+      name: "jass",
+      /* The handles he goes by. LinkedIn's is only a slug in a URL. */
+      alternateName: [USERNAMES.TWITTER, USERNAMES.GITHUB],
+      description: TAGLINE,
+      url: home,
+      /* The profiles, which is every link in the row that isn't the résumé or
+         an address. */
+      sameAs: SOCIALS.map((s) => s.href).filter((h) => h.startsWith("https:")),
+    },
+    ...sections.map((s) => ({
+      "@type": "ItemList",
+      "@id": id(s.id),
+      name: s.id,
+      numberOfItems: s.entries.length,
+      itemListElement: s.entries.map((e, i) => ({
+        "@type": "ListItem",
+        position: i + 1,
+        item: {
+          "@type": "SoftwareSourceCode",
+          name: e.name,
+          description: e.description,
+          url: e.url,
+          codeRepository: e.github,
+          author: jass,
+        },
+      })),
+    })),
+  ],
+};
+/* A description is free text and `</script>` would end the block early. */
+const json = JSON.stringify(graph).replaceAll("<", "\\u003c");
+---
+
+<script is:inline type="application/ld+json" set:html={json} />

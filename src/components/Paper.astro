@@ -1,0 +1,46 @@
+---
+/* What this page is on paper. The sheet is a file of its own, after everything
+   else, because `media="print"` keeps it out of the way of the first paint and
+   the HTML has no room for it. Each page has one: `/` is a plane, `/404` is a
+   lost poster. */
+import lost from "@/styles/print/lost.css?url";
+import plane from "@/styles/print/sheet.css?url";
+
+import { URLS } from "@/constants";
+
+interface Props {
+  is: "plane" | "lost";
+}
+const { is } = Astro.props;
+
+/* The strips along the bottom of the poster: the page's own row, twice more,
+   so there are twelve. Nobody has torn one off. That is the joke on the page,
+   and it is why no strip is ever missing. */
+const STRIPS = [
+  ["twitter", URLS.TWITTER],
+  ["discord", URLS.DISCORD],
+  ["email", URLS.EMAIL],
+  ["home", "/"],
+];
+---
+
+<link rel="stylesheet" href={{ plane, lost }[is]} media="print" />
+
+{
+  is === "lost" && (
+    <aside class="hidden" aria-hidden="true">
+      {/* What they were looking for: the address, in the frame where the
+          picture of the cat goes. */}
+      <figure />
+      <ul>
+        {[...STRIPS, ...STRIPS].map(([label, href]) => (
+          <li>
+            <a href={href} tabindex="-1">
+              {label}
+            </a>
+          </li>
+        ))}
+      </ul>
+    </aside>
+  )
+}

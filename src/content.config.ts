@@ -14,6 +14,8 @@ const projects = defineCollection({
     name: z.string(),
     /** One lowercase line, in the README's voice. Not a paragraph. */
     description: z.string(),
+    /** What `description` says out loud, when it is a drawing and not words. */
+    spoken: z.string().optional(),
     /** The README's own split. `thing` is work; `toy` is play. */
     kind: z.enum(["thing", "toy"]),
     github: z.url(),

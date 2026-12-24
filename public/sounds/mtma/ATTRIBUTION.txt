@@ -1,13 +1,36 @@
-The kalimba, piano, sitar and harp samples in this directory are the ones
-music-to-my-ai plays, copied from that project so this site's entry can
-perform it without a round trip to another origin. They were hotlinked from
-music-to-my-ai.jass.gg first; that cost a cross-origin connection on the
-reader's first hover, which is the one thing a dwell act cannot spend.
+orchestra.mp3 is the orchestra music-to-my-ai plays with, cut down to the
+recordings its act on this site can reach.
 
-Source:  gleitz/midi-js-soundfonts (pre-rendered FluidR3_GM),
-         sparse 2-per-octave extraction
-Licence: FluidR3_GM is MIT; the hosting repo labels its derivative CC BY 3.0.
+Source:  VSCO 2 Community Edition, by Sam Gossner and Simon Dalzell
+         (Versilian Studios), samples cut by Elan Hickler
+         https://github.com/sgossner/VSCO-2-CE
+Licence: CC0 1.0
 
-Only the notes the entry's pitch walk can actually reach are kept, which is
-why each instrument carries three to five files rather than the full nine.
-See src/scripts/demos/music-to-my-ai.ts for which, and why.
+Changed: trimmed, looped and levelled for music-to-my-ai, then put end to end
+in one mono mp3 by scripts/mtma-pack.ts. src/scripts/demos/mtma/band/pack.json
+says where each recording is.
+
+The room and the instruments are drawn with three.js, which comes with this
+licence:
+
+The MIT License
+
+Copyright © 2010-2026 three.js authors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.

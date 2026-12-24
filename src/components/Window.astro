@@ -1,0 +1,62 @@
+---
+/* A window at the end of the page, and the reader's own sky in it. The whole
+   of it hangs off the one `<Window />` in Footer.astro: delete that line and
+   the footer is exactly what it was.
+
+   The box is reserved in the markup so nothing moves when the glass arrives,
+   and taken back by <noscript> because without JavaScript there is no window
+   to reserve it for. 104 of opening, 5 of sill, and the gap a line of the
+   footer would leave. Only the box is styled here, because this is in every
+   reader's first round trip. What goes in it brings its own styles. */
+---
+
+<div data-window></div>
+<noscript>
+  <style>
+    [data-window] {
+      display: none;
+    }
+  </style>
+</noscript>
+
+<script>
+  /* This page is short: on a laptop the footer is already near when it loads.
+     So near is not enough. Nothing is fetched until the reader can see the
+     place, or has started down the page and it is about a screen away. */
+  const box = document.querySelector<HTMLElement>("[data-window]");
+  const { connection } = navigator as { connection?: { saveData?: boolean } };
+  /* Data saver: the footer without a window is the footer it always was. */
+  if (box && connection?.saveData) box.hidden = true;
+  else if (box) {
+    let asked = false;
+    const go = (): void =>
+      void import("@/scripts/window").then((m) => m.hang(box));
+    const watch = (rootMargin: string): void =>
+      new IntersectionObserver(
+        ([e], me) => {
+          if (!e.isIntersecting) return;
+          me.disconnect();
+          if (asked) return;
+          asked = true;
+          if ("requestIdleCallback" in window)
+            requestIdleCallback(go, { timeout: 1200 });
+          else setTimeout(go, 200);
+        },
+        { rootMargin },
+      ).observe(box);
+    watch("0px");
+    addEventListener("scroll", () => watch("700px 0px"), {
+      once: true,
+      passive: true,
+    });
+  }
+</script>
+
+<style is:global>
+  [data-window] {
+    position: relative;
+    width: 150px;
+    height: 104px;
+    margin: -1.5rem 0 1.5rem;
+  }
+</style>

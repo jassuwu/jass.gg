@@ -1,0 +1,278 @@
+/* CMD-P ON `/`. The sheet is a paper plane.
+
+   It prints on one sheet, A4 or US Letter, and is a page you can read: every
+   word and every address, black on white, nothing that needs "background
+   graphics". Then you fold it along its own lines and it is a dart.
+
+   THE NAME IS WHAT THE FOLDS ARE FOR. Unfolded it is broken: `ja`, then the
+   intro, then `ss`. What holds it apart is 44 units wide, which is exactly what
+   goes down into the fuselage, so shutting the wings shuts the name. The intro
+   and the things ride inside. The toys are the wings. The six links lie along
+   the 45 degree fold, because fold 3 stands that strip up on the outside of the
+   fuselage with its words the right way up. The nose points at the reader, so
+   the name reads the right way up to whoever it is thrown at.
+
+   UNITS. `--u` is a 210th of the sheet's width: a millimetre on A4, and 2.8%
+   more on Letter. A dart is nothing but angles from its nose, so in this unit
+   both papers are one drawing and only the tail is longer or shorter. It is
+   measured with `cqw` because `vw` means the paper in Chromium and the window
+   in WebKit, and because a CSS millimetre prints 6.7% long in WebKit. Percent
+   height from the root is the paper in both. If you fold it differently, move
+   the numbers in .scratch/overnight/tools/print/plane.mjs first; `land.mjs`
+   there reads the PDF back and says which panel every word ended up on.
+
+   THE DRAWING goes on the empty <data> that carries the h-card's name, because
+   a real element can be replaced by a picture and scaled, and pictures print
+   where backgrounds don't. (WebKit blanks the whole document if a ::before is
+   given an SVG with no size of its own.) That rule is outside @media print on
+   purpose. WebKit starts fetching even a data: URL only when a rule first
+   applies, so with the drawing asked for at print time one sheet in four came
+   out with no folds on it. `corners.ts` widens this file from print to all once
+   the page is idle, the picture is decoded then, and nothing shows. */
+@import "./base.css";
+
+data.p-name {
+  content: url("./plane.svg?inline");
+  position: absolute;
+  width: 0;
+  height: 0;
+  visibility: hidden;
+}
+
+@media print {
+  @supports (width: 1cqw) {
+    @page {
+      margin: 0;
+    }
+    html,
+    body {
+      height: 100%;
+      margin: 0;
+    }
+    body {
+      container-type: size;
+    }
+    body > :not(main) {
+      display: none !important;
+    }
+
+    /* Letter is the short one: a smaller name, so the lists can start higher.
+       `--gap` is the 44 units in the name's own grid, a thousandth of its size. */
+    main {
+      --u: calc(100cqw / 210);
+      --name: 57;
+      --top: 65;
+      --gap: 772;
+      --text: 2.8;
+      --lead: 1.3;
+      position: relative;
+      box-sizing: border-box;
+      width: 100%;
+      max-width: none;
+      height: calc(100% - 1px);
+      margin: 0;
+      padding: 0;
+      overflow: hidden;
+      font-size: calc(var(--text) * var(--u));
+      line-height: var(--lead);
+      text-wrap: wrap;
+    }
+    @container (max-aspect-ratio: 74/100) {
+      main {
+        --name: 66;
+        --top: 77;
+        --gap: 667;
+        --text: 3.05;
+        --lead: 1.32;
+      }
+    }
+    main * {
+      margin: 0;
+      color: #000;
+      font-size: inherit;
+      line-height: inherit;
+      background: none;
+    }
+    header ul,
+    section,
+    footer {
+      display: contents;
+    }
+
+    /* The folds, their numbers and the six pictures, hung from the nose. */
+    data.p-name {
+      visibility: visible;
+      left: 0;
+      bottom: 0;
+      width: calc(210 * var(--u));
+      height: calc(297 * var(--u));
+    }
+
+    /* The name. Both halves end where the wing fold is, on their own natural
+       side bearing, so the join is spaced like the word it is. */
+    h1 {
+      position: absolute;
+      left: calc(50% - 22 * var(--u) - 0.904em);
+      top: calc(8 * var(--u) - 0.173em);
+      font-size: calc(var(--name) * var(--u)) !important;
+      line-height: 1;
+    }
+    .sig * {
+      mask: none;
+    }
+    .sig > g:nth-of-type(2) {
+      transform: translate(calc(904px + var(--gap) * 1px));
+    }
+    .sig > g:nth-of-type(3) {
+      transform: translate(calc(1447px + var(--gap) * 1px));
+    }
+
+    /* What the fuselage swallows: the intro and the things. */
+    header,
+    #things > * {
+      width: calc(38 * var(--u));
+      margin-left: calc(50% - 19 * var(--u));
+      text-wrap: pretty;
+    }
+    header {
+      padding-top: calc(9 * var(--u));
+    }
+    header > p {
+      max-width: none;
+    }
+    header > p + p {
+      margin-top: calc(3.5 * var(--u));
+    }
+    header > p + p > span {
+      font-size: calc(2.5 * var(--u));
+    }
+    #things > * {
+      position: absolute;
+      left: 0;
+    }
+    section > h2 {
+      position: absolute;
+      top: calc(var(--top) * var(--u));
+      font-size: calc(2.1 * var(--u));
+    }
+    section > ul {
+      top: calc((var(--top) + 4.5) * var(--u));
+    }
+    li + li {
+      margin-top: calc(1.7 * var(--u));
+    }
+    li > a,
+    li > a + span {
+      padding: 0;
+      margin: 0;
+    }
+    /* The longest address in the middle column just fits, on either paper. */
+    a::after {
+      font-size: calc(1.84 * var(--u));
+    }
+
+    /* The toys, on the wings. One list, two tapers. The first and the sixth
+       toy each carry an empty float the shape of the paper that isn't there,
+       and the lines run up to its edge. The sixth clears the first float, so it
+       always starts exactly 120 down, and gets lifted back up by exactly that.
+       (Columns would be the obvious way. WebKit prints without them.) */
+    #toys > h2 {
+      right: calc(50% + 25 * var(--u));
+    }
+    #toys > ul {
+      --y: calc((var(--top) + 4.5) * var(--u));
+      --a: calc(108 * var(--u) - 0.4142 * (100cqh - var(--y)));
+      position: absolute;
+      left: 0;
+      width: calc(80 * var(--u));
+      text-align: right;
+    }
+    #toys li:first-child::before,
+    #toys li:nth-child(6)::before {
+      content: "";
+      float: left;
+      width: 100%;
+      height: calc(120 * var(--u));
+      shape-outside: polygon(
+        0 0,
+        var(--a) 0,
+        calc(var(--a) + 49.7 * var(--u)) 100%,
+        0 100%
+      );
+    }
+    #toys li:nth-child(6) {
+      clear: both;
+    }
+    #toys li:nth-child(n + 6) {
+      position: relative;
+      left: calc(130 * var(--u));
+      top: calc(-120 * var(--u));
+      margin-top: 0;
+      margin-bottom: calc(1.7 * var(--u));
+      text-align: left;
+    }
+    #toys li:nth-child(6)::before {
+      float: right;
+      shape-outside: polygon(
+        100% 0,
+        calc(100% - var(--a)) 0,
+        calc(100% - var(--a) - 49.7 * var(--u)) 100%,
+        100% 100%
+      );
+    }
+
+    /* The links, along the fuselage. Each hangs off the nose and is turned to
+       its fold: the left three run down to the nose, the right three away. */
+    header li {
+      --k: 15.5;
+      position: absolute;
+      right: 50%;
+      bottom: 0;
+      margin: 0;
+      font-size: calc(2.7 * var(--u));
+      line-height: 1;
+      white-space: nowrap;
+      transform-origin: 100% 100%;
+      transform: rotate(45deg)
+        translate(calc(-52 * var(--u)), calc(var(--k) * var(--u) * -1));
+    }
+    header li a {
+      display: inline;
+    }
+    header li a::after {
+      font-size: 0.86em;
+    }
+    header li:nth-child(n + 4) {
+      right: auto;
+      left: 50%;
+      transform-origin: 0 100%;
+      transform: rotate(-45deg)
+        translate(calc(52 * var(--u)), calc(var(--k) * var(--u) * -1));
+    }
+    header li:nth-child(3n + 2) {
+      --k: 9.75;
+    }
+    header li:nth-child(3n) {
+      --k: 4;
+    }
+
+    /* The corners fold away completely, so they get the small print. */
+    footer > * {
+      position: absolute;
+      bottom: calc(8 * var(--u));
+      left: calc(8 * var(--u));
+      font-size: calc(1.9 * var(--u));
+      line-height: 1;
+      font-family: var(--font-ioskeley);
+    }
+    footer > p {
+      left: auto;
+      right: calc(8 * var(--u));
+    }
+    footer > p + p {
+      bottom: calc(11.4 * var(--u));
+      font-size: calc(2.4 * var(--u));
+      font-family: var(--font-excalifont);
+    }
+  }
+}

@@ -1,0 +1,84 @@
+/* The reset, for the elements this site has.
+
+   This is Tailwind's preflight with the parts nothing here can reach taken out:
+   search fields, date pickers, file inputs, tables, details, placeholders. That
+   was a kilobyte of the first round trip spent on forms, on a site with no form.
+   What is left behaves exactly as it did. If the site ever grows one of those,
+   `@import "tailwindcss/preflight" layer(base)` in global.css brings it all back. */
+*,
+::before,
+::after,
+::backdrop {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  border: 0 solid;
+}
+
+html {
+  line-height: 1.5;
+  -webkit-text-size-adjust: 100%;
+  tab-size: 4;
+  -webkit-tap-highlight-color: transparent;
+}
+
+h1,
+h2,
+h3,
+h4,
+h5,
+h6 {
+  font-size: inherit;
+  font-weight: inherit;
+}
+
+b,
+strong {
+  font-weight: bolder;
+}
+
+small {
+  font-size: 80%;
+}
+
+code,
+kbd,
+samp,
+pre {
+  font-family: var(--font-ioskeley);
+  font-size: 1em;
+}
+
+ol,
+ul {
+  list-style: none;
+}
+
+img,
+svg,
+video,
+canvas {
+  display: block;
+  vertical-align: middle;
+}
+
+img,
+video {
+  max-width: 100%;
+  height: auto;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  letter-spacing: inherit;
+  color: inherit;
+  background-color: transparent;
+  border-radius: 0;
+}
+
+[hidden]:where(:not([hidden="until-found"])) {
+  display: none !important;
+}

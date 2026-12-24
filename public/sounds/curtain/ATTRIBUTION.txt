@@ -1,0 +1,12 @@
+The kalimba, piano, sitar and harp here are the ones the first music-to-my-ai
+played, copied from that project. That one is an orchestra now. These four play
+the curtain call (src/scripts/demos/curtain/band.ts) and the trailer's score
+(scripts/trailer/score.ts).
+
+Source:  gleitz/midi-js-soundfonts (pre-rendered FluidR3_GM),
+         sparse 2-per-octave extraction
+Licence: FluidR3_GM is MIT; the hosting repo labels its derivative CC BY 3.0.
+
+Changed: each file holds one voice's notes end to end, mono, 24 kHz, cut to
+the length they were let ring. See src/scripts/demos/curtain/voices.ts for
+which note is where.

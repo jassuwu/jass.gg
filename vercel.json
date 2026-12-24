@@ -1,7 +1,117 @@
 {
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "routes": [
+    {
+      "src": "^/$",
+      "has": [
+        {
+          "type": "header",
+          "key": "accept",
+          "value": "^text/markdown.*"
+        }
+      ],
+      "headers": {
+        "Content-Type": "text/markdown; charset=utf-8",
+        "Cache-Control": "public, max-age=0, must-revalidate",
+        "Vary": "Accept, User-Agent",
+        "X-Content-Type-Options": "nosniff"
+      },
+      "dest": "/index.md"
+    },
+    {
+      "src": "^/$",
+      "has": [
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": "^(curl|HTTPie|xh)/.*"
+        }
+      ],
+      "missing": [
+        {
+          "type": "header",
+          "key": "accept",
+          "value": ".*text/html.*"
+        }
+      ],
+      "headers": {
+        "Content-Type": "text/plain; charset=utf-8",
+        "Cache-Control": "public, max-age=0, must-revalidate",
+        "Vary": "Accept, User-Agent",
+        "X-Content-Type-Options": "nosniff"
+      },
+      "dest": "/curl.txt"
+    }
+  ],
+  "rewrites": [
+    {
+      "source": "/favicon.ico",
+      "destination": "/favicon.png"
+    },
+    {
+      "source": "/og.png",
+      "destination": "/og.jpg"
+    },
+    {
+      "source": "/quilt/:names.svg",
+      "destination": "https://quilt.jass.gg/u/:names.svg"
+    }
+  ],
   "headers": [
     {
-      "source": "/(og\\.png|resume\\.pdf|resume\\.json|favicon\\.png|favicon\\.svg|apple-touch-icon\\.png|vergil\\.mp4|vergil\\.m4a)",
+      "source": "/((?!resume\\.pdf).*)",
+      "headers": [
+        {
+          "key": "Content-Security-Policy",
+          "value": "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://*.jass.gg; media-src 'self' blob:; font-src 'self' data:; connect-src 'self' https://quilt.jass.gg; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'self' https://*.jass.gg"
+        }
+      ]
+    },
+    {
+      "source": "/(.*)",
+      "headers": [
+        {
+          "key": "Strict-Transport-Security",
+          "value": "max-age=63072000"
+        },
+        {
+          "key": "X-Content-Type-Options",
+          "value": "nosniff"
+        },
+        {
+          "key": "Referrer-Policy",
+          "value": "strict-origin-when-cross-origin"
+        },
+        {
+          "key": "Cross-Origin-Opener-Policy",
+          "value": "same-origin"
+        },
+        {
+          "key": "Permissions-Policy",
+          "value": "camera=(), accelerometer=(self), gyroscope=(self), magnetometer=(self), microphone=(), geolocation=(), payment=(), usb=(), display-capture=()"
+        }
+      ]
+    },
+    {
+      "source": "/",
+      "headers": [
+        {
+          "key": "Vary",
+          "value": "Accept"
+        }
+      ]
+    },
+    {
+      "source": "/(index\\.md|curl\\.txt|humans\\.txt)",
+      "headers": [
+        {
+          "key": "Link",
+          "value": "<https://www.jass.gg/>; rel=\"canonical\""
+        }
+      ]
+    },
+    {
+      "source": "/(og\\.jpg|og-404\\.jpg|resume\\.pdf|resume\\.json|favicon\\.png|favicon\\.svg|apple-touch-icon\\.png)",
       "headers": [
         {
           "key": "Cache-Control",
@@ -10,11 +120,33 @@
       ]
     },
     {
-      "source": "/(sounds|brainrot)/(.*)",
+      "source": "/quilt/(.*)",
+      "headers": [
+        {
+          "key": "x-vercel-enable-rewrite-caching",
+          "value": "1"
+        },
+        {
+          "key": "Vercel-CDN-Cache-Control",
+          "value": "public, max-age=600, stale-while-revalidate=86400"
+        }
+      ]
+    },
+    {
+      "source": "/(sounds|brainrot|demos)/(.*)",
       "headers": [
         {
           "key": "Cache-Control",
-          "value": "public, max-age=3600, stale-while-revalidate=604800"
+          "value": "public, max-age=86400, stale-while-revalidate=2592000"
+        }
+      ]
+    },
+    {
+      "source": "/vergil\\.(m4a|mp4)",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=86400, stale-while-revalidate=2592000"
         }
       ]
     }

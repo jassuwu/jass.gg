@@ -1,247 +1,344 @@
 #!/usr/bin/env bun
 /**
- * ansi frames → mojify.frames.json (format v1 — the spec lives in the doc
- * block of src/scripts/demos/mojify-text-video.ts, which is the reader of
- * record; this file is the writer and must stay in agreement with it).
+ * ansi frames → mojify.film. The format, the model and the walk through a
+ * frame are all in src/scripts/demos/mojify/film-codec.ts, which the site's
+ * decoder uses too, so the writer and the reader cannot drift apart.
  *
  * usage:
- *   bun convert.ts <framesDir> <fps> <out.json>
+ *   bun convert.ts <framesDir> <fps> <out.film> [light] [chroma] [stay]
+ *   bun convert.ts <v1.frames.json> <out.film>
  *
- * reads every *.ansi / *.txt in <framesDir> in name order (zero-pad the
- * names), parses the truecolor SGR escapes mojify emits, and writes one
- * JSON film. the size budget is enforced here, not hoped for: colors are
- * quantized to a channel step, and if the film doesn't fit under 300 KB
- * GZIPPED — the bytes that actually cross the wire; vercel gzips json — the
- * step coarsens and it tries again — RLE runs merge as neighbours snap to
- * the same value, so coarser is smaller. if even the coarsest step doesn't
- * fit, it fails loudly with the actual knobs to turn (width, fps, seconds)
- * rather than shipping a heavy asset quietly.
+ * The first reads every *.ansi / *.txt in <framesDir> in name order (zero-pad
+ * the names), parses the truecolor escapes mojify emits and writes one film.
+ * Glyphs are kept exactly. Colors are stepped in OKLab: `light` and `chroma`
+ * are the steps, and `stay` is how far the source may wander from the color
+ * a cell is already showing before that cell gets a new one, all in OKLab
+ * units, where about 0.02 is the smallest difference a careful eye finds.
+ *
+ * The second takes the old JSON film as it is, losing nothing. It is how the
+ * codec was proved: same film, same picture, a fraction of the bytes.
+ *
+ * Either way the film is decoded again before it is written, through the
+ * same Reader the page uses, and every cell of every frame is compared with
+ * what went in. One wrong cell, or more than BUDGET bytes, and nothing is
+ * written.
  */
 
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-/* On the wire, gzipped: RLE text zips 6–8×, so this is a few MB raw, which
-   is fine — it's fetched once, on intent, and parsed off the main thread. */
-const BUDGET = 300_000;
-/* Channel quantization steps, finest first. 8 is invisible; 64 is five
-   levels per channel and still reads fine at terminal-art scale. */
-const STEPS = [8, 16, 24, 32, 48, 64];
+import {
+  Encoder,
+  framed,
+  oklab,
+  painter,
+  Picture,
+  Reader,
+  stepLab,
+  stepRgb,
+  writeHead,
+  type Head,
+  type Shot,
+} from "../../src/scripts/demos/mojify/film-codec";
+import { GLYPHS } from "../../src/scripts/demos/mojify/recipe";
 
-type RGB = [number, number, number];
-interface Cell {
-  ch: string;
-  color: RGB | null;
+/* What crosses the wire is what is written here: vercel does not compress a
+   type it does not know, and this would not compress if it did. */
+const BUDGET = 400_000;
+
+interface Source {
+  cols: number;
+  rows: number;
+  fps: number;
+  /** One per frame, cells as recipe.ts has them. */
+  frames: Uint8Array[];
+}
+
+function die(why: string): never {
+  console.error(why);
+  process.exit(1);
 }
 
 /* ---- ansi parsing ---- */
 
-/* xterm 256-color fallback, in case a recipe ever emits 38;5;n. mojify's
-   default recipe is truecolor (38;2;r;g;b), so this mostly never runs. */
-function xterm(n: number): RGB {
-  if (n < 16) {
-    const base: RGB[] = [
-      [0, 0, 0],
-      [205, 0, 0],
-      [0, 205, 0],
-      [205, 205, 0],
-      [0, 0, 238],
-      [205, 0, 205],
-      [0, 205, 205],
-      [229, 229, 229],
-      [127, 127, 127],
-      [255, 0, 0],
-      [0, 255, 0],
-      [255, 255, 0],
-      [92, 92, 255],
-      [255, 0, 255],
-      [0, 255, 255],
-      [255, 255, 255],
-    ];
-    return base[n]!;
-  }
-  if (n < 232) {
-    const v = (i: number): number => (i === 0 ? 0 : 55 + i * 40);
-    const c = n - 16;
-    return [v(Math.floor(c / 36)), v(Math.floor(c / 6) % 6), v(c % 6)];
-  }
-  const g = 8 + (n - 232) * 10;
-  return [g, g, g];
-}
-
-function parseAnsi(text: string): Cell[][] {
-  const rows: Cell[][] = [];
-  let row: Cell[] = [];
-  let fg: RGB | null = null;
-
-  const sgr = (params: string): void => {
-    const p = params === "" ? [0] : params.split(";").map(Number);
-    for (let i = 0; i < p.length; i++) {
-      const code = p[i]!;
-      if (code === 0 || code === 39) fg = null;
-      else if (code === 38 && p[i + 1] === 2) {
-        fg = [p[i + 2] ?? 0, p[i + 3] ?? 0, p[i + 4] ?? 0];
-        i += 4;
-      } else if (code === 38 && p[i + 1] === 5) {
-        fg = xterm(p[i + 2] ?? 0);
-        i += 2;
-      } else if (code === 48 && p[i + 1] === 2) i += 4;
-      else if (code === 48 && p[i + 1] === 5) i += 2;
-      /* everything else (bold, etc.) has no pixel here — ignored. */
-    }
-  };
-
-  /* codepoint-wise, so block/directional glyphs above 0xFFFF would survive;
-     mojify's recipes are BMP but the spread costs nothing. */
-  const chars = [...text];
-  for (let i = 0; i < chars.length; ) {
-    const ch = chars[i]!;
-    if (ch === "\x1b") {
-      const rest = chars.slice(i, i + 32).join("");
-      const m = /^\x1b\[([0-9;]*)m/.exec(rest);
-      if (m) {
-        sgr(m[1]!);
-        i += m[0].length;
-        continue;
+/* mojify's default recipe is truecolor (38;2;r;g;b), so that is the only
+   color there is here. Any other escape is not a pixel and is passed over. */
+function parseAnsi(text: string): number[][] {
+  const rows: number[][] = [];
+  let row: number[] = [];
+  let ink = [0, 0, 0];
+  for (let i = 0; i < text.length;) {
+    if (text[i] === "\x1b") {
+      const m = /^\x1b\[([0-9;?]*)([A-Za-z])/.exec(text.slice(i, i + 32));
+      if (m?.[2] === "m") {
+        const p = m[1].split(";").map(Number);
+        if (p[0] === 38 && p[1] === 2) ink = p.slice(2, 5);
+        else if (p[0] === 0 || p[0] === 39) ink = [0, 0, 0];
+        else die(`a color this converter cannot read: ${m[1]}`);
       }
-      /* any other CSI/escape: not a pixel, stripped. */
-      const other = /^\x1b\[[0-9;?]*[A-Za-z]/.exec(rest);
-      i += other ? other[0].length : 1;
+      i += m ? m[0].length : 1;
       continue;
     }
+    const ch = text[i++];
+    if (ch === "\r") continue;
     if (ch === "\n") {
       rows.push(row);
       row = [];
-      i++;
       continue;
     }
-    if (ch === "\r") {
-      i++;
-      continue;
-    }
-    row.push({ ch, color: fg });
-    i++;
+    const g = GLYPHS.indexOf(ch);
+    if (g < 0) die(`"${ch}" is not in mojify's default recipe`);
+    row.push(...(g ? [ink[0], ink[1], ink[2], g] : [0, 0, 0, 0]));
   }
   if (row.length) rows.push(row);
-  /* trailing blank rows are padding, not picture */
-  while (rows.length && rows[rows.length - 1]!.every((c) => c.ch === " "))
-    rows.pop();
   return rows;
+}
+
+function fromAnsi(dir: string, fps: number): Source {
+  const files = readdirSync(dir)
+    .filter((f) => f.endsWith(".ansi") || f.endsWith(".txt"))
+    .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  if (!files.length) die(`no .ansi/.txt frames in ${dir}`);
+  const grids = files.map((f) => parseAnsi(readFileSync(join(dir, f), "utf8")));
+  const cols = Math.max(...grids.flatMap((g) => g.map((r) => r.length / 4)));
+  const rows = Math.max(...grids.map((g) => g.length));
+  if (!(cols > 0) || !(rows > 0)) die("parsed an empty grid");
+  const frames = grids.map((grid) => {
+    const cells = new Uint8Array(cols * rows * 4);
+    grid.forEach((r, y) => cells.set(r, y * cols * 4));
+    return cells;
+  });
+  return { cols, rows, fps, frames };
+}
+
+/* ---- the old film ---- */
+
+function fromJson(file: string): Source {
+  const old = JSON.parse(readFileSync(file, "utf8")) as {
+    v: number;
+    w: number;
+    h: number;
+    fps: number;
+    palette: string[];
+    frames: [number, string][][];
+  };
+  if (old.v !== 1) die("not a v1 film");
+  const frames = old.frames.map((runs) => {
+    const cells = new Uint8Array(old.w * old.h * 4);
+    let at = 0;
+    for (const [c, text] of runs)
+      for (const ch of text) {
+        if (ch === "\n") continue;
+        const g = GLYPHS.indexOf(ch);
+        const rgb = parseInt(old.palette[c] ?? "0", 16);
+        if (g) cells.set([rgb >> 16, (rgb >> 8) & 255, rgb & 255, g], at);
+        at += 4;
+      }
+    if (at !== cells.length) die("a v1 frame that is not a full grid");
+    return cells;
+  });
+  return { cols: old.w, rows: old.h, fps: old.fps, frames };
 }
 
 /* ---- encoding ---- */
 
-const q = (v: number, step: number): number =>
-  Math.min(255, Math.round(v / step) * step);
-const hex = (c: RGB): string =>
-  c.map((v) => v.toString(16).padStart(2, "0")).join("");
+type Three = [number, number, number];
 
-function encode(
-  grids: Cell[][][],
-  w: number,
-  h: number,
-  fps: number,
-  step: number,
-): string {
-  const palette: string[] = [];
-  const index = new Map<string, number>();
-  const frames = grids.map((grid) => {
-    const runs: [number, string][] = [];
-    let color = -2; /* impossible, so the first cell always opens a run */
-    let text = "";
-    const push = (ch: string, c: number): void => {
-      /* -2 is "whatever run is open" — a space never flushes anything. */
-      if (c !== -2 && c !== color && text !== "") {
-        runs.push([color, text]);
-        text = "";
-      }
-      if (c !== -2) color = c;
-      else if (color === -2) color = -1;
-      text += ch;
-    };
-    for (let y = 0; y < h; y++) {
-      for (let x = 0; x < w; x++) {
-        const cell = grid[y]?.[x] ?? { ch: " ", color: null };
-        /* spaces are invisible and have no color to disagree about: they
-           extend whatever run is open, which is most of the compression. */
-        if (cell.ch === " " || !cell.color) {
-          push(cell.ch, cell.ch === " " ? -2 : -1);
-          continue;
-        }
-        const key = hex([
-          q(cell.color[0], step),
-          q(cell.color[1], step),
-          q(cell.color[2], step),
-        ]);
-        let ci = index.get(key);
-        if (ci === undefined) {
-          ci = palette.length;
-          palette.push(key);
-          index.set(key, ci);
-        }
-        push(cell.ch, ci);
-      }
-      /* the row separator rides inside the open run — see the format spec */
-      if (y < h - 1) text += "\n";
+const apart = (a: Three, b: Three): number =>
+  Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+
+/**
+ * One cell's colors through the whole film: from each frame that needs a new
+ * one, the color that can stand the longest. A run of frames is stretched as
+ * long as one color can be found within `stay` of the source in every frame
+ * of it. Chasing the source instead, frame by frame, costs a tenth more
+ * bytes and leaves the picture crawling with changes nobody asked for.
+ */
+function hold(
+  source: Three[],
+  stay: number,
+  step: (lab: Three) => Three,
+  look: (tone: Three) => Three,
+): Three[] {
+  const tones: Three[] = [];
+  let from = 0;
+  while (from < source.length) {
+    let best = step(source[from]);
+    let to = from + 1;
+    const lo: Three = [...source[from]];
+    const hi: Three = [...source[from]];
+    const sum: Three = [...source[from]];
+    for (; to < source.length; to++) {
+      source[to].forEach((v, p) => {
+        lo[p] = Math.min(lo[p], v);
+        hi[p] = Math.max(hi[p], v);
+        sum[p] += v;
+      });
+      if (apart(look(best), source[to]) < stay) continue;
+      const run = source.slice(from, to + 1);
+      const middle = lo.map((v, p) => (v + hi[p]) / 2) as Three;
+      const mean = sum.map((v) => v / run.length) as Three;
+      const other = [middle, mean].map(step).find((tone) => {
+        const lab = look(tone);
+        return run.every((v) => apart(lab, v) < stay);
+      });
+      if (!other) break;
+      best = other;
     }
-    if (text !== "") runs.push([color === -2 ? -1 : color, text]);
-    return runs;
-  });
-  return JSON.stringify({ v: 1, w, h, fps, palette, frames });
+    while (tones.length < to) tones.push(best);
+    from = to;
+  }
+  return tones;
+}
+
+/** Returns the film, and the frames a decoder has to get back from it. */
+function encode(
+  src: Source,
+  color: Pick<Head, "space" | "light" | "chroma">,
+  stay: number,
+): { film: Uint8Array; want: Uint8Array[]; worst: number; mean: number } {
+  const { cols, rows, fps } = src;
+  const n = cols * rows;
+  const head: Head = { cols, rows, fps, frames: src.frames.length, ...color };
+  const paint = painter(head);
+  const seen = new Map<number, Three>();
+  const look = (c: number): Three => {
+    let lab = seen.get(c);
+    if (!lab) seen.set(c, (lab = oklab(c & 255, (c >> 8) & 255, c >> 16)));
+    return lab;
+  };
+
+  const three = (): Shot["tone"] => [
+    new Int16Array(n),
+    new Int16Array(n),
+    new Int16Array(n),
+  ];
+  const shots = src.frames.map((): Shot => ({
+    glyph: new Uint8Array(n),
+    tone: three(),
+    stay: new Uint8Array(n),
+  }));
+  const want = src.frames.map(() => new Uint8Array(n * 4));
+  let worst = 0;
+  let sum = 0;
+  let inked = 0;
+
+  for (let i = 0; i < n; i++) {
+    /* The frames this cell is lit in. Its color is remembered in between. */
+    const lit = shots.map((_, f) => f).filter((f) => src.frames[f][i * 4 + 3]);
+    const rgb = lit.map((f) => src.frames[f].subarray(i * 4, i * 4 + 3));
+    const source = rgb.map(([r, g, b]) => look(r | (g << 8) | (b << 16)));
+    const tones =
+      head.space === 0
+        ? rgb.map(([r, g, b]) => stepRgb(head, r, g, b))
+        : hold(
+            source,
+            stay,
+            (lab) => stepLab(head, lab),
+            (tone) => look(paint(...tone)),
+          );
+    lit.forEach((f, k) => {
+      const tone = tones[k];
+      const c = paint(...tone);
+      const off = apart(look(c), source[k]);
+      worst = Math.max(worst, off);
+      sum += off;
+      inked++;
+      const g = src.frames[f][i * 4 + 3];
+      const shot = shots[f];
+      shot.glyph[i] = g;
+      shot.stay[i] = k && tone.every((v, p) => v === tones[k - 1][p]) ? 1 : 0;
+      tone.forEach((v, p) => (shot.tone[p][i] = v));
+      want[f].set([c & 255, (c >> 8) & 255, c >> 16, g], i * 4);
+    });
+  }
+
+  const coder = new Encoder();
+  const picture = new Picture(head);
+  const parts = [writeHead(head)];
+  for (const shot of shots) {
+    picture.frame(coder, undefined, shot);
+    parts.push(framed(coder.finish()));
+  }
+  return {
+    film: new Uint8Array(Buffer.concat(parts)),
+    want,
+    worst,
+    mean: sum / inked,
+  };
+}
+
+/** Read it back the way the page does, in odd-sized pieces, and compare. */
+function check(film: Uint8Array, want: Uint8Array[]): number {
+  const reader = new Reader();
+  const got = new Uint8Array(want[0].length);
+  let i = 0;
+  for (let at = 0; at < film.length; at += 1021) {
+    reader.push(film.subarray(at, at + 1021));
+    while (reader.next(got)) {
+      const bad = got.findIndex((v, k) => v !== want[i][k]);
+      if (bad >= 0)
+        die(`frame ${i}, cell ${bad >> 2} came back different. not written.`);
+      i++;
+    }
+  }
+  if (i !== want.length)
+    die(`${want.length} frames went in and ${i} came out. not written.`);
+  return i;
 }
 
 /* ---- main ---- */
 
-const [dir, fpsArg, out] = process.argv.slice(2);
-if (!dir || !fpsArg || !out) {
-  console.error("usage: bun convert.ts <framesDir> <fps> <out.json>");
-  process.exit(1);
-}
-const fps = Number(fpsArg);
-if (!Number.isFinite(fps) || fps <= 0) {
-  console.error(`fps must be a positive number, got "${fpsArg}"`);
-  process.exit(1);
+const args = process.argv.slice(2);
+const old = args[0]?.endsWith(".json");
+const out = old ? args[1] : args[2];
+if (!out)
+  die(
+    "usage: bun convert.ts <framesDir> <fps> <out.film> [light] [chroma] [stay]\n" +
+      "       bun convert.ts <v1.frames.json> <out.film>",
+  );
+
+let src: Source;
+let result: ReturnType<typeof encode>;
+if (old) {
+  src = fromJson(args[0]);
+  /* v1 stepped every channel by 16. If that is not so, this shows it. */
+  result = encode(src, { space: 0, light: 16, chroma: 0 }, 0);
+  src.frames.forEach((f, i) => {
+    if (f.some((v, k) => v !== result.want[i][k]))
+      die(`frame ${i} is not in steps of 16, so this would not be lossless`);
+  });
+} else {
+  const fps = Number(args[1]);
+  if (!Number.isInteger(fps) || fps < 1 || fps > 120)
+    die(`fps must be a whole number from 1 to 120, got "${args[1]}"`);
+  const [light, chroma, stay] = [0.006, 0.008, 0.012].map((v, i) =>
+    Number(args[3 + i] ?? v),
+  );
+  if (![light, chroma, stay].every((v) => v >= 0.0001 && v < 1))
+    die("light, chroma and stay are OKLab distances: small, and over 0.0001");
+  src = fromAnsi(args[0], fps);
+  result = encode(
+    src,
+    {
+      space: 1,
+      light: Math.round(light * 10_000),
+      chroma: Math.round(chroma * 10_000),
+    },
+    stay,
+  );
 }
 
-const files = readdirSync(dir)
-  .filter((f) => f.endsWith(".ansi") || f.endsWith(".txt"))
-  .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
-if (files.length === 0) {
-  console.error(`no .ansi/.txt frames in ${dir}`);
-  process.exit(1);
-}
-
-const grids = files.map((f) => parseAnsi(readFileSync(join(dir, f), "utf8")));
-const w = Math.max(...grids.map((g) => Math.max(0, ...g.map((r) => r.length))));
-const h = Math.max(...grids.map((g) => g.length));
-if (w === 0 || h === 0) {
-  console.error("parsed an empty grid — are these really mojify .ansi frames?");
-  process.exit(1);
-}
-
-for (const step of STEPS) {
-  const json = encode(grids, w, h, fps, step);
-  const bytes = Buffer.byteLength(json);
-  const gz = Bun.gzipSync(Buffer.from(json)).byteLength;
-  if (gz <= BUDGET) {
-    writeFileSync(out, json);
-    const film = JSON.parse(json) as { palette: string[]; frames: unknown[][] };
-    const runs = film.frames.map((f) => f.length);
-    const maxRuns = Math.max(...runs);
-    const avgRuns = Math.round(runs.reduce((a, b) => a + b, 0) / runs.length);
-    console.log(
-      `${files.length} frames, ${w}x${h} @ ${fps}fps, palette ${film.palette.length} ` +
-        `(step ${step}) → ${bytes} bytes raw, ${gz} gzipped → ${out}\n` +
-        `runs per frame: avg ${avgRuns}, max ${maxRuns} — the painter's cost per beat`,
-    );
-    process.exit(0);
-  }
-  console.log(`step ${step}: ${gz} gzipped — over ${BUDGET}, coarsening…`);
-}
-
-console.error(
-  `doesn't fit under ${BUDGET} gzipped bytes even at the coarsest quantization.\n` +
-    `turn a real knob and rerun: fewer columns (--width), fewer fps, or ` +
-    `fewer seconds of clip.`,
+const { film, want, worst, mean } = result;
+const frames = check(film, want);
+if (film.length > BUDGET)
+  die(
+    `${film.length} bytes, over ${BUDGET}. not written.\n` +
+      `coarser steps, a longer stay, fewer columns, fewer fps or fewer seconds.`,
+  );
+writeFileSync(out, film);
+console.log(
+  `${frames} frames, ${src.cols}x${src.rows} @ ${src.fps}fps → ${film.length} bytes → ${out}\n` +
+    `color off by ${mean.toFixed(4)} on average, ${worst.toFixed(4)} at worst (OKLab)\n` +
+    `decoded again: all ${frames * src.cols * src.rows} cells identical`,
 );
-process.exit(1);

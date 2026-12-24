@@ -1,0 +1,538 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>exposing</title>
+<style>
+  body { margin: 0; background: #0a0a0a; }
+  canvas { display: block; width: 1200px; height: 630px; }
+</style>
+<canvas id="c"></canvas>
+<script>onerror = (m) => (window.err = String(m)); onunhandledrejection = (e) => (window.err = String(e.reason));</script>
+<script type="module">
+/* `jass`, cast in lime glass, standing on its own homepage.
+
+   A spectral path tracer in WebGL2. The word is Excalifont's outline turned
+   into a distance field and extruded with a rounded shoulder; the page under it
+   is the site's real copy in the site's real faces. Light is followed twice:
+   from the lamp forwards, through the glass and onto the page (that is the
+   caustic, and what a camera-side tracer never finds), then from the camera
+   back. Fixed seeds, no clock: same picture every time.
+
+   Units are ems of the wordmark. x runs right, y up the page, z off the page.
+
+   ?w=1200&spp=32&ph=40 for a quick look, ?p={"camEl":40} to try a change. */
+
+const Q = new URLSearchParams(location.search);
+const P = {
+  // the casting
+  grow: 0.018, height: 0.24, bevelTop: 0.042, bevelBot: 0.018, smooth: 0.007,
+  ior: 1.5, cauchy: 0.028, thin: 0.24, red: 0.3, glow: 0.0004,
+  // the camera
+  camAz: -4, camEl: 56, camD: 7.25, fov: 32, roll: -11, tx: 0.93, ty: -0.2, tz: 0.05,
+  fx: 0.9, fy: -0.06, fz: 0.15, lens: 0.21,
+  // the lamp behind
+  keyAz: -26, keyEl: 9, keyR: 0.5, keyE: 255, keyDirect: 0.002, keyDisc: 16,
+  // the page
+  size: 0.125, measure: 26, colX: -0.45, colY: 0.03, paper: 0.0065, ink: 0.31, sheen: 0.5, tooth: 1.1, dust: 0.05,
+  fill: 0.012, spill: 0.25,
+  // [azimuth, elevation, half width, half height, softness, r, g, b]
+  boxes: [
+    [-16, 18, 1.8, 0.44, 0.2, 30, 30, 30],
+    [-100, 20, 0.7, 0.4, 0.2, 16, 15, 20],
+    [95, 20, 0.7, 0.4, 0.2, 14, 14, 14],
+    [0, 85, 0.7, 0.7, 0.5, 0.4, 0.4, 0.42],
+  ],
+  // the darkroom
+  exposure: 1.13, bloom: 0.055, grain: 0.01, vignette: 0.35,
+};
+Object.assign(P, JSON.parse(Q.get("p") ?? "{}"));
+
+const W = Number(Q.get("w") ?? 2400), H = Math.round((W * 630) / 1200);
+const SPP = Number(Q.get("spp") ?? 1200), PHOTONS = Number(Q.get("ph") ?? 1600); // PHOTONS in millions
+const NAME = Q.get("name") ?? "glass";
+
+const canvas = document.querySelector("canvas");
+canvas.width = W; canvas.height = H;
+const gl = canvas.getContext("webgl2", { antialias: false, preserveDrawingBuffer: true, powerPreference: "high-performance" });
+for (const e of ["EXT_color_buffer_float", "EXT_float_blend", "OES_texture_float_linear"])
+  if (!gl.getExtension(e)) throw new Error(e);
+
+/* ------------------------------------------------------------- the materials */
+
+const root = "/";
+const face = async (name, url) => document.fonts.add(await new FontFace(name, `url(${url})`).load());
+await Promise.all([
+  face("Hand", root + "src/fonts/Excalifont-Regular.woff2"),
+  face("Paper", root + "resume/fonts/Baskervville-Regular.ttf"),
+  face("Amp", root + "src/fonts/BaskervvilleAmpersand.woff2"),
+]);
+const text = (url) => fetch(root + url).then((r) => r.text());
+const intro = await text("src/intro.ts");
+const line = (k) => intro.match(new RegExp(`export const ${k}(?:: string)? =\\s*"([^"]+)"`))[1];
+
+// The word as a signed distance field, negative inside.
+const BOX = { x0: -0.16, x1: 2.05, y0: -0.45, y1: 0.66 };
+function field() {
+  const N = 4096, s = N / (BOX.x1 - BOX.x0), M = Math.round((BOX.y1 - BOX.y0) * s);
+  const c = new OffscreenCanvas(N, M), g = c.getContext("2d", { willReadFrequently: true });
+  g.font = `${s}px Hand`; g.fillStyle = "#fff";
+  g.fillText("jass", -BOX.x0 * s, BOX.y1 * s);
+  const a = g.getImageData(0, 0, N, M).data, inside = new Float32Array(N * M), outside = new Float32Array(N * M);
+  for (let i = 0; i < N * M; i++) {
+    const v = a[i * 4 + 3] / 255;
+    inside[i] = v >= 0.5 ? 1e12 : 0; outside[i] = v >= 0.5 ? 0 : 1e12;
+  }
+  edt(inside, N, M); edt(outside, N, M);
+  const n = N / 2, m = M >> 1; let d = new Float32Array(n * m);
+  const at = (i) => Math.sqrt(outside[i]) - Math.sqrt(inside[i]);
+  for (let y = 0; y < m; y++) for (let x = 0; x < n; x++) {
+    const i = 2 * y * N + 2 * x;
+    d[y * n + x] = (at(i) + at(i + 1) + at(i + N) + at(i + N + 1)) / 4 / s;
+  }
+  d = blur(d, n, m, P.smooth * s / 2);
+  for (let i = 0; i < d.length; i++) d[i] -= P.grow;
+  return { d, n, m };
+}
+function edt(f, w, h) { // Felzenszwalb and Huttenlocher, squared distances
+  const L = Math.max(w, h), v = new Int32Array(L), z = new Float64Array(L + 1), g = new Float64Array(L);
+  const pass = (o, step, n) => {
+    for (let i = 0; i < n; i++) g[i] = f[o + i * step];
+    let k = 0; v[0] = 0; z[0] = -1e20; z[1] = 1e20;
+    for (let q = 1; q < n; q++) {
+      let s;
+      do { const r = v[k]; s = (g[q] + q * q - g[r] - r * r) / (2 * q - 2 * r); } while (s <= z[k] && --k > -1);
+      k++; v[k] = q; z[k] = s; z[k + 1] = 1e20;
+    }
+    k = 0;
+    for (let q = 0; q < n; q++) { while (z[k + 1] < q) k++; f[o + q * step] = (q - v[k]) ** 2 + g[v[k]]; }
+  };
+  for (let x = 0; x < w; x++) pass(x, w, h);
+  for (let y = 0; y < h; y++) pass(y * w, 1, w);
+}
+function blur(a, w, h, sigma) {
+  const r = Math.ceil(sigma * 3), k = Array.from({ length: 2 * r + 1 }, (_, i) => Math.exp(-((i - r) ** 2) / (2 * sigma * sigma)));
+  const sum = k.reduce((p, c) => p + c), pass = (src, dx, dy) => {
+    const out = new Float32Array(w * h);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      let t = 0;
+      for (let i = -r; i <= r; i++) {
+        const X = Math.min(w - 1, Math.max(0, x + i * dx)), Y = Math.min(h - 1, Math.max(0, y + i * dy));
+        t += src[Y * w + X] * k[i + r];
+      }
+      out[y * w + x] = t / sum;
+    }
+    return out;
+  };
+  return pass(pass(a, 1, 0), 0, 1);
+}
+
+// The page: the homepage's own words and faces, set narrower as on a phone.
+const PAGE = { x0: -2.6, y1: 3.0, span: 6.4, px: 6144 };
+function page() {
+  const c = new OffscreenCanvas(PAGE.px, PAGE.px), g = c.getContext("2d"), s = PAGE.px / PAGE.span;
+  g.fillStyle = "#000"; g.fillRect(0, 0, PAGE.px, PAGE.px);
+  const X = (P.colX - PAGE.x0) * s, em = P.size * s, FG = "#fafafa";
+  let y = (PAGE.y1 - P.colY) * s;
+  const set = (runs, width, lead) => { // runs: [text, font, colour]
+    let x = X;
+    for (const [t, font, fill] of runs) {
+      g.font = font; g.fillStyle = fill;
+      for (const word of t.split(/(?<= )/)) {
+        const w = g.measureText(word.trimEnd()).width;
+        if (x + w > X + width) { x = X; y += lead; }
+        g.fillText(word, x, y);
+        x += g.measureText(word).width;
+      }
+    }
+  };
+  const paper = `${em}px Amp, Paper`, px = em / 18, W = P.measure * em;
+  set([[line("INTRO"), paper, FG]], W, em * 1.7);
+  y += em * 1.7 + 20 * px;
+  set([[line("CLOSER") + " ", paper, FG], [line("CLOSER_ASIDE"), `${11 * px}px Hand`, "#aec58a"]], W * 2, em * 1.7);
+  return c;
+}
+
+// What each wavelength from 400 to 700nm adds to linear sRGB, scaled so that all of them make white.
+function spectrum() {
+  const n = 256, out = new Float32Array(n * 4), sum = [0, 0, 0];
+  const lobe = (l, a, m, s1, s2) => a * Math.exp(-0.5 * ((l - m) / (l < m ? s1 : s2)) ** 2);
+  for (let i = 0; i < n; i++) {
+    const l = 4000 + (3000 * (i + 0.5)) / n;
+    const x = lobe(l, 1.056, 5998, 379, 310) + lobe(l, 0.362, 4420, 160, 267) + lobe(l, -0.065, 5011, 204, 262);
+    const y = lobe(l, 0.821, 5688, 469, 405) + lobe(l, 0.286, 5309, 163, 311);
+    const z = lobe(l, 1.217, 4370, 118, 360) + lobe(l, 0.681, 4590, 260, 138);
+    const rgb = [3.2406 * x - 1.5372 * y - 0.4986 * z, -0.9689 * x + 1.8758 * y + 0.0415 * z, 0.0557 * x - 0.204 * y + 1.057 * z];
+    rgb.forEach((v, k) => { out[i * 4 + k] = v; sum[k] += v / n; });
+  }
+  for (let i = 0; i < n * 4; i++) if (i % 4 < 3) out[i] /= sum[i % 4];
+  return { out, n };
+}
+
+/* ------------------------------------------------------------------- shaders */
+
+const CAUSTIC = { x0: -2.2, y0: -2.4, w: 6.4, h: 4.8, px: 3840, py: 2880 };
+const lin = (h) => { const v = h / 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
+const LIME = [lin(0xd4), lin(0xfd), lin(0x80)];
+const f = (x) => { const s = String(x); return /[.e]/.test(s) ? s : s + ".0"; };
+const v3 = (a) => `vec3(${a.map(f).join(",")})`;
+const deg = Math.PI / 180;
+const dir = (az, el) => [Math.sin(az * deg) * Math.cos(el * deg), Math.cos(az * deg) * Math.cos(el * deg), Math.sin(el * deg)];
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const norm = (a) => { const l = Math.hypot(...a); return a.map((v) => v / l); };
+
+const absorb = LIME.map((c, i) => (-Math.log(c) / P.thin) * (i === 0 ? P.red : 1));
+
+const COMMON = `#version 300 es
+precision highp float; precision highp int; precision highp sampler2D;
+uniform sampler2D uSdf, uSpec;
+const vec2 B0 = vec2(${f(BOX.x0)}, ${f(BOX.y0)}), B1 = vec2(${f(BOX.x1)}, ${f(BOX.y1)});
+const float ZB = 0.0012, TH = ${f(P.height)}, RT = ${f(P.bevelTop)}, RB = ${f(P.bevelBot)}, PI = 3.14159265;
+const float PN = 2.35; // a shoulder that eases in and out, so highlights don't kink where it meets the flat
+const vec3 SIGMA = ${v3(absorb)};
+const vec3 KEY = ${v3(dir(P.keyAz, P.keyEl))};
+const float KEYR = ${f(P.keyR * deg)};
+
+uint S;
+float rnd() { S = S * 747796405u + 2891336453u; uint w = ((S >> ((S >> 28) + 4u)) ^ S) * 277803737u; return float(((w >> 22) ^ w) >> 8) / 16777216.0; }
+uint mixSeed(uint a, uint b) { a ^= b * 0x9e3779b9u; a = (a ^ (a >> 16)) * 0x85ebca6bu; a = (a ^ (a >> 13)) * 0xc2b2ae35u; return a ^ (a >> 16); }
+
+float d2(vec2 p) { vec2 u = (p - B0) / (B1 - B0); return texture(uSdf, vec2(u.x, 1.0 - u.y)).r; }
+float map(vec3 p) {
+  float r = p.z > ZB + TH * 0.5 ? RT : RB;
+  vec2 q = vec2(d2(p.xy) + r, abs(p.z - ZB - TH * 0.5) - (TH * 0.5 - r)), m = max(q, 0.0);
+  float l = m.x <= 0.0 ? m.y : m.y <= 0.0 ? m.x : pow(pow(m.x, PN) + pow(m.y, PN), 1.0 / PN);
+  return min(max(q.x, q.y), 0.0) + l - r;
+}
+// Cubic B-spline of the field: value and slope, by hand, because the sampler's own
+// interpolation is only 8 bits fine and glass shows it.
+vec3 cubic(vec2 p) {
+  ivec2 n = textureSize(uSdf, 0);
+  vec2 u = (p - B0) / (B1 - B0); u.y = 1.0 - u.y;
+  vec2 x = u * vec2(n) - 0.5, i = floor(x), t = x - i, t2 = t * t, t3 = t2 * t;
+  vec2 w[4], g[4];
+  w[0] = (1.0 - 3.0 * t + 3.0 * t2 - t3) / 6.0; w[1] = (4.0 - 6.0 * t2 + 3.0 * t3) / 6.0;
+  w[2] = (1.0 + 3.0 * t + 3.0 * t2 - 3.0 * t3) / 6.0; w[3] = t3 / 6.0;
+  g[0] = (-1.0 + 2.0 * t - t2) / 2.0; g[1] = (-4.0 * t + 3.0 * t2) / 2.0;
+  g[2] = (1.0 + 2.0 * t - 3.0 * t2) / 2.0; g[3] = t2 / 2.0;
+  vec3 s = vec3(0);
+  for (int b = 0; b < 4; b++) for (int a = 0; a < 4; a++) {
+    float v = texelFetch(uSdf, clamp(ivec2(i) + ivec2(a, b) - 1, ivec2(0), n - 1), 0).r;
+    s += v * vec3(w[a].x * w[b].y, g[a].x * w[b].y, -w[a].x * g[b].y);
+  }
+  return s;
+}
+vec3 normal(vec3 p) {
+  vec3 c = cubic(p.xy); vec2 g = normalize(c.yz + 1e-9);
+  float up = p.z > ZB + TH * 0.5 ? 1.0 : -1.0, r = up > 0.0 ? RT : RB;
+  vec2 q = max(vec2(c.x + r, abs(p.z - ZB - TH * 0.5) - (TH * 0.5 - r)), 0.0);
+  if (q.x + q.y < 1e-6) return vec3(0, 0, up);
+  q = pow(q, vec2(PN - 1.0)); q /= length(q);
+  return vec3(g * q.x, up * q.y);
+}
+bool enter(vec3 o, vec3 d, out float t) {
+  vec3 a = (vec3(B0, ZB) - o) / d, b = (vec3(B1, ZB + TH) - o) / d, lo = min(a, b), hi = max(a, b);
+  float t0 = max(max(max(lo.x, lo.y), lo.z), 0.0), t1 = min(min(hi.x, hi.y), hi.z);
+  if (t0 >= t1) return false;
+  t = t0;
+  for (int i = 0; i < 90; i++) { float s = map(o + d * t); if (s < 6e-5) return true; t += s; if (t > t1) return false; }
+  return false;
+}
+float leave(vec3 o, vec3 d) {
+  float t = 0.0;
+  for (int i = 0; i < 90; i++) { float s = -map(o + d * t); if (s < 6e-5) break; t += s; }
+  return t;
+}
+float fresnel(float c, float eta) { // eta = n(this side) / n(far side)
+  float s2 = eta * eta * (1.0 - c * c); if (s2 >= 1.0) return 1.0;
+  float ct = sqrt(1.0 - s2), rs = (eta * c - ct) / (eta * c + ct), rp = (c - eta * ct) / (c + eta * ct);
+  return 0.5 * (rs * rs + rp * rp);
+}
+float index(float l) { float u = 0.4 + 0.3 * l; return ${f(P.ior)} + ${f(P.cauchy)} * (1.0 / (u * u) - 2.88); }
+vec3 hue(float l) { return texture(uSpec, vec2(l, 0.5)).rgb; }
+vec3 around(vec3 n, float ct, float ph) {
+  vec3 u = normalize(abs(n.z) < 0.9 ? cross(n, vec3(0, 0, 1)) : cross(n, vec3(1, 0, 0))), v = cross(n, u);
+  float st = sqrt(max(0.0, 1.0 - ct * ct)); return u * cos(ph) * st + v * sin(ph) * st + n * ct;
+}
+vec3 lamp() { return around(KEY, 1.0 - rnd() * (1.0 - cos(KEYR)), 6.2831853 * rnd()); }
+float pool(vec2 p) { vec2 q = (p - vec2(0.95, -0.1)) / vec2(2.1, 1.5); return exp(-dot(q, q) * dot(q, q)); }
+`;
+
+// Light, from the lamp. One point per photon; uMode 0 lands it on the page, 1 leaves it inside the glass.
+const PHOTON_VS = COMMON + `
+uniform uint uSeed; uniform int uMode; uniform vec4 uLand, uAim; uniform float uPower;
+out vec3 vC;
+void main() {
+  S = mixSeed(uint(gl_VertexID), uSeed); rnd();
+  gl_Position = vec4(9, 9, 9, 1); gl_PointSize = 1.0; vC = vec3(0);
+  vec2 aim = uAim.xy + uAim.zw * vec2(rnd(), rnd());
+  vec3 w = lamp(), o = vec3(aim, 0) + w * ((ZB + TH + 0.02) / w.z), d = -w; float t;
+  if (!enter(o, d, t)) return;
+  float l = rnd(), n = index(l), tot = 0.0; vec3 T = hue(l) * uPower * pool(aim), keepC = vec3(0); vec2 keep = vec2(0);
+  bool in_ = false, page = false;
+  vec3 p = o + d * t; vec2 land = vec2(0);
+  for (int i = 0; i < 14; i++) {
+    vec3 N = normal(p); if (in_) N = -N;
+    float c = max(1e-4, -dot(d, N)), eta = in_ ? n : 1.0 / n, F = fresnel(c, eta);
+    if (rnd() < F) { d = reflect(d, N); p += N * 2.5e-4; }
+    else { d = normalize(refract(d, N, eta)); p -= N * 2.5e-4; in_ = !in_; }
+    if (in_) {
+      t = leave(p, d);
+      float s = rnd() * t, m = t * (T.g + 0.2 * T.r); vec3 C = T * exp(-SIGMA * s) * t;
+      float e = max(0.0, dot(C, vec3(0.33))); tot += e;
+      if (e > 0.0 && rnd() * tot < e) { keep = (p + d * s).xy; keepC = C / e; }
+      T *= exp(-SIGMA * t); p += d * t;
+    } else {
+      if (enter(p, d, t)) { p += d * t; continue; }
+      if (d.z < 0.0) { land = p.xy - d.xy * (p.z / d.z); page = true; }
+      break;
+    }
+    if (i > 5) { if (rnd() > 0.7) break; T /= 0.7; }
+  }
+  if (uMode == 1) { land = keep; T = keepC * tot; page = tot > 0.0; }
+  if (!page) return;
+  vC = T; gl_Position = vec4((land - uLand.xy) / uLand.zw * 2.0 - 1.0, 0, 1);
+}`;
+const PHOTON_FS = `#version 300 es
+precision highp float; in vec3 vC; out vec4 o; void main() { o = vec4(vC, 1); }`;
+
+const boxes = P.boxes.map(([az, el, hw, hh, soft, ...c]) => {
+  const d = dir(az, el), u = norm(cross(d, [0, 0, 1])), v = cross(u, d);
+  return `{ float k = dot(d, ${v3(d)}); if (k > 0.0) { vec2 q = abs(vec2(dot(d, ${v3(u)}), dot(d, ${v3(v)})) / k) / vec2(${f(hw)}, ${f(hh)});
+    vec2 e = smoothstep(vec2(1), vec2(1.0 - ${f(soft)} / vec2(${f(hw)}, ${f(hh)})), q); L += ${v3(c)} * e.x * e.y * (0.18 + 0.82 * exp(-1.9 * dot(q, q))); } }`; // hot in the middle, like a real one
+}).join("\n  ");
+
+const quad = `#version 300 es
+void main() { gl_Position = vec4(vec2(gl_VertexID & 1, gl_VertexID >> 1) * 4.0 - 1.0, 0, 1); }`;
+
+const camF = dir(P.camAz, P.camEl).map((v, i) => (i < 2 ? -v : v)); // from the target to the camera
+const target = [P.tx, P.ty, P.tz], eye = target.map((v, i) => v + camF[i] * P.camD), fwd = camF.map((v) => -v);
+const r0 = norm(cross(fwd, [0, 0, 1])), u0 = cross(r0, fwd), cr = Math.cos(P.roll * deg), sr = Math.sin(P.roll * deg);
+const right = r0.map((v, i) => v * cr + u0[i] * sr), up = u0.map((v, i) => v * cr - r0[i] * sr);
+const focus = [P.fx, P.fy, P.fz].reduce((s, v, i) => s + (v - eye[i]) * fwd[i], 0);
+
+const CAMERA_FS = COMMON + `
+uniform sampler2D uPage, uCaustic, uInner; uniform uint uPass; uniform vec2 uRes;
+out vec4 outC;
+const vec3 LIME = ${v3(LIME)};
+vec3 sky(vec3 d) {
+  vec3 L = vec3(${f(P.fill)}) * (0.4 + 0.6 * max(d.z, 0.0));
+  ${boxes}
+  return L;
+}
+float h21(vec2 p) { uvec2 q = uvec2(ivec2(floor(p)) + 100000); return float(mixSeed(q.x, q.y)) / 4294967296.0; }
+float noise(vec2 p) { vec2 i = floor(p), u = p - i; u = u * u * (3.0 - 2.0 * u);
+  return mix(mix(h21(i), h21(i + vec2(1, 0)), u.x), mix(h21(i + vec2(0, 1)), h21(i + 1.0), u.x), u.y); }
+vec3 paper(vec2 p) {
+  vec2 u = vec2(p.x - ${f(PAGE.x0)}, ${f(PAGE.y1)} - p.y) / ${f(PAGE.span)};
+  vec3 ink = all(greaterThan(u, vec2(0))) && all(lessThan(u, vec2(1))) ? texture(uPage, u).rgb : vec3(0);
+  float g = 0.6 * noise(p * 260.0) + 0.4 * noise(p * 90.0);
+  // dust: one candidate mote per cell, most cells clean
+  vec2 c = p * 9.0, i = floor(c), o = vec2(h21(i + 31.0), h21(i + 57.0)); float s = h21(i + 11.0);
+  vec2 e = c - i - 0.1 - 0.8 * o; e *= mat2(cos(s * 40.0), sin(s * 40.0), -sin(s * 40.0), cos(s * 40.0)); e.x *= 0.35 + 0.65 * o.x;
+  float mote = s < ${f(P.dust)} ? smoothstep(1.0, 0.6, length(e) / (0.022 + 0.05 * o.y * o.y)) : 0.0;
+  return vec3(${f(P.paper)}) * (0.55 + 0.9 * g) + ink * ${f(P.ink)} * (0.86 + 0.28 * g) + mote * 0.12;
+}
+// Light this low rakes the paper: slopes that face the lamp catch it and the far sides go dark.
+float rake(vec2 p) {
+  vec2 k = normalize(KEY.xy) * 0.0022;
+  float d = noise((p - k) * 210.0) - noise((p + k) * 210.0) + 0.6 * (noise((p - k) * 520.0) - noise((p + k) * 520.0));
+  return clamp(1.0 + ${f(P.tooth)} * d, 0.15, 3.0);
+}
+vec3 caustic(vec2 p) { vec2 u = (p - vec2(${f(CAUSTIC.x0)}, ${f(CAUSTIC.y0)})) / vec2(${f(CAUSTIC.w)}, ${f(CAUSTIC.h)}); vec2 e = smoothstep(vec2(0), vec2(0.08), min(u, 1.0 - u)); return texture(uCaustic, u).rgb * e.x * e.y; }
+vec3 inner(vec2 p) { return max(texture(uInner, (p - B0) / (B1 - B0)).rgb, 0.0); }
+
+vec3 shoot(vec3 o, vec3 d, float l, float pick) {
+  vec3 T = vec3(1), L = vec3(0); bool in_ = false, clean = true, split = false, flagged = false; float n = index(l), t;
+  for (int i = 0; i < 22; i++) {
+    if (in_) {
+      t = leave(o, d);
+      float s = rnd() * t;
+      L += T * exp(-SIGMA * s) * t * ${f(P.glow)} * LIME * dot(inner((o + d * s).xy), vec3(0.3, 0.6, 0.1));
+      T *= exp(-SIGMA * t); o += d * t;
+    } else {
+      bool hit = enter(o, d, t); float tp = d.z < 0.0 ? -o.z / d.z : 1e9;
+      if (!hit && tp > 1e8) {
+        L += T * sky(d) * (flagged ? ${f(P.spill)} : 1.0);
+        if (clean && dot(d, KEY) > cos(KEYR * 4.0)) L += T * ${f(P.keyDisc)};
+        break;
+      }
+      if (!hit || tp < t) {
+        vec2 p = o.xy + d.xy * tp; vec3 A = paper(p), at = vec3(p, 1e-4); float sh; vec3 w = lamp();
+        vec3 E = max(caustic(p), -1.0);
+        if (!enter(at, w, sh)) E += ${f(P.keyE * P.keyDirect)} * pool(p);
+        L += T * A * E * rake(p) / PI;
+        // a little coat on the paper: the glass has to touch down on something
+        float F = ${f(P.sheen)} * (0.04 + 0.96 * pow(1.0 + d.z, 5.0)), pc = 0.35;
+        clean = false; flagged = true; o = at; // the softboxes are flagged off the page: it stays near black
+        if (rnd() < pc) {
+          float a = 0.16, r = rnd(), ct = sqrt((1.0 - r) / (1.0 + (a * a * a * a - 1.0) * r));
+          vec3 m = around(vec3(0, 0, 1), ct, 6.2831853 * rnd()); d = reflect(d, m); if (d.z <= 0.0) break; T *= F / pc;
+        } else { float r = rnd(); d = around(vec3(0, 0, 1), sqrt(1.0 - r), 6.2831853 * rnd()); T *= A / (1.0 - pc); }
+        float k = min(1.0, max(T.r, max(T.g, T.b)) * 4.0); if (rnd() > k) break; T /= k;
+        continue;
+      }
+      o += d * t;
+    }
+    vec3 N = normal(o); if (in_) N = -N;
+    float c = max(1e-4, -dot(d, N)), eta = in_ ? n : 1.0 / n, F = fresnel(c, eta);
+    float q = in_ ? F : max(F, 0.3); if (F >= 1.0) q = 1.0;
+    float r = i == 0 ? pick : rnd();
+    if (r < q) { d = reflect(d, N); o += N * 2.5e-4; T *= F / q; }
+    else {
+      if (!split) { T *= hue(l); split = true; }
+      d = normalize(refract(d, N, eta)); o -= N * 2.5e-4; T *= (1.0 - F) / (1.0 - q); in_ = !in_;
+    }
+    if (i > 7) { float k = clamp(max(abs(T.r), max(abs(T.g), abs(T.b))), 0.1, 0.95); if (rnd() > k) break; T /= k; }
+  }
+  return L;
+}
+void main() {
+  uvec2 px = uvec2(gl_FragCoord.xy); uint h = mixSeed(mixSeed(px.x, 77u), px.y);
+  S = mixSeed(h, uPass); rnd();
+  // Kronecker sequence for the dimensions that matter, rotated per pixel. All six
+  // must come from the same root (x^7 = x + 1): mixing sets once tied hue to lens angle and speckled every edge
+  float k = float(uPass); uint h2 = mixSeed(h, 5u), h3 = mixSeed(h, 9u);
+  vec4 a = fract(vec4(h & 65535u, h >> 16, h2 & 65535u, h2 >> 16) / 65536.0 + k * vec4(0.8986537, 0.8075785, 0.7257334, 0.6521830));
+  vec2 b = fract(vec2(h3 & 65535u, h3 >> 16) / 65536.0 + k * vec2(0.5860867, 0.5266890));
+  vec2 j = vec2(a.x < 0.5 ? sqrt(2.0 * a.x) - 1.0 : 1.0 - sqrt(2.0 - 2.0 * a.x), a.y < 0.5 ? sqrt(2.0 * a.y) - 1.0 : 1.0 - sqrt(2.0 - 2.0 * a.y)) * 0.75;
+  vec2 q = ((gl_FragCoord.xy + j) / uRes * 2.0 - 1.0) * vec2(1.0, ${f(630 / 1200)}) * ${f(Math.tan((P.fov / 2) * deg))};
+  vec3 R = ${v3(right)}, U = ${v3(up)}, F = ${v3(fwd)}, E = ${v3(eye)};
+  vec3 aim = E + (F + R * q.x + U * q.y) * ${f(focus)};
+  float rr = sqrt(a.z) * ${f(P.lens)}, ph = 6.2831853 * a.w; vec3 o = E + (R * cos(ph) + U * sin(ph)) * rr;
+  vec3 c = shoot(o, normalize(aim - o), b.x, b.y);
+  if (any(isnan(c)) || any(isinf(c))) c = vec3(0);
+  outC = vec4(clamp(c, -25.0, 40.0), 1);
+}`;
+
+const BLUR_FS = `#version 300 es
+precision highp float; uniform sampler2D uT; uniform vec2 uD; uniform float uSig, uK; out vec4 o;
+void main() { vec2 s = 1.0 / vec2(textureSize(uT, 0)), u = gl_FragCoord.xy * uK * s; vec4 a = vec4(0); float w = 0.0;
+  if (uSig == 0.0) { for (int y = 0; y < 4; y++) for (int x = 0; x < 4; x++) { vec4 c = texelFetch(uT, min(ivec2(gl_FragCoord.xy) * 4 + ivec2(x, y), textureSize(uT, 0) - 1), 0); a += max(c / max(c.a, 1.0), 0.0); } o = a / 16.0; return; }
+  for (float i = -30.0; i <= 30.0; i++) { float g = exp(-0.5 * i * i / (uSig * uSig)); a += g * texture(uT, u + uD * i * s); w += g; } o = a / w; }`;
+
+const DEVELOP_FS = COMMON + `
+uniform sampler2D uT, uB1, uB2, uB3; uniform vec2 uRes; out vec4 o;
+void main() {
+  vec2 u = gl_FragCoord.xy / uRes; vec3 c = vec3(0); float wt = 0.0;
+  for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) { // a pixel of softness, weighted so a lone hot sample can't win
+    vec4 a = texelFetch(uT, clamp(ivec2(gl_FragCoord.xy) + ivec2(x, y), ivec2(0), textureSize(uT, 0) - 1), 0); a /= a.a;
+    float k = exp(-0.9 * float(x * x + y * y)) / (1.0 + max(0.0, max(a.r, max(a.g, a.b)))); c += a.rgb * k; wt += k;
+  }
+  c /= wt;
+  c = mix(c, texture(uB1, u).rgb * 0.5 + texture(uB2, u).rgb * 0.3 + texture(uB3, u).rgb * 0.2, ${f(P.bloom)});
+  vec2 v = (u - vec2(0.5, 0.52)) * vec2(1.0, 0.8); c = max(c - 0.0026, vec3(-1)) * ${f(P.exposure)} * mix(1.0, exp(-dot(v, v) * 5.0), ${f(P.vignette)});
+  // out-of-gamut spectral colour is pulled towards its own grey until it fits
+  float y = max(dot(c, vec3(0.2126, 0.7152, 0.0722)), 0.0), lo = min(c.r, min(c.g, c.b));
+  if (lo < 0.0) c = y + (c - y) * (y / max(y - lo, 1e-6));
+  // compress the brightest channel and keep the ratio, so lime stays lime right up to where film would burn
+  float p = max(c.r, max(c.g, c.b)) + 1e-6; vec3 r = c / p;
+  float m = p < 0.6 ? p : 0.6 + 0.4 * (1.0 - exp(-(p - 0.6) / 0.4 * 0.75)) ;
+  r = mix(r, vec3(1), 0.85 * smoothstep(1.2, 14.0, p)); c = r * m;
+  c = mix(c * 12.92, 1.055 * pow(max(c, 1e-5), vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
+  uvec2 q = uvec2(gl_FragCoord.xy); S = mixSeed(mixSeed(q.x, 3u), q.y); rnd();
+  float g = sqrt(-2.0 * log(rnd() + 1e-7)) * cos(6.2831853 * rnd());
+  float lum = dot(c, vec3(0.3, 0.6, 0.1)); c += g * ${f(P.grain)} * (0.5 + 1.6 * sqrt(max(lum, 0.0)) * (1.0 - lum * 0.7)) * 2.0;
+  o = vec4(c + (rnd() - 0.5) / 255.0, 1);
+}`;
+
+/* ----------------------------------------------------------------- plumbing */
+
+function program(vs, fs) {
+  const p = gl.createProgram();
+  for (const [t, s] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
+    const h = gl.createShader(t); gl.shaderSource(h, s); gl.compileShader(h);
+    if (!gl.getShaderParameter(h, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(h) + s.split("\n").map((l, i) => `${i + 1} ${l}`).slice(0, 0).join("\n"));
+    gl.attachShader(p, h);
+  }
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+  const u = {}; for (let i = 0; i < gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i++) { const n = gl.getActiveUniform(p, i).name; u[n] = gl.getUniformLocation(p, n); }
+  return { p, u };
+}
+function tex(w, h, internal, format, type, data, filter = gl.LINEAR) {
+  const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.texImage2D(gl.TEXTURE_2D, 0, internal, w, h, 0, format, type, data);
+  for (const [k, v] of [["MIN_FILTER", filter], ["MAG_FILTER", filter], ["WRAP_S", gl.CLAMP_TO_EDGE], ["WRAP_T", gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, gl["TEXTURE_" + k], v);
+  return t;
+}
+function buffer(w, h) {
+  const t = tex(w, h, gl.RGBA32F, gl.RGBA, gl.FLOAT, null), fb = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fb); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
+  gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+  return { t, fb, w, h };
+}
+function use({ p, u }, target, textures) {
+  gl.useProgram(p); gl.bindFramebuffer(gl.FRAMEBUFFER, target?.fb ?? null); gl.viewport(0, 0, target?.w ?? W, target?.h ?? H);
+  Object.entries(textures).forEach(([k, t], i) => { if (!(k in u)) return; gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, t); gl.uniform1i(u[k], i); });
+}
+const chan = new MessageChannel(), waiting = []; chan.port1.onmessage = () => waiting.shift()();
+const tick = () => new Promise((r) => { waiting.push(r); chan.port2.postMessage(0); });
+async function done() { // let the GPU finish what it has before handing it more
+  const s = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0); gl.flush();
+  while (gl.clientWaitSync(s, 0, 0) === gl.TIMEOUT_EXPIRED) await tick();
+  gl.deleteSync(s);
+}
+
+/* ----------------------------------------------------------------- exposure */
+
+const log = (window.log = {}), t0 = performance.now(), mark = (k) => (log[k] = Math.round(performance.now() - t0));
+const sdf = field(), spec = spectrum(); mark("field");
+const T = {
+  uSdf: tex(sdf.n, sdf.m, gl.R32F, gl.RED, gl.FLOAT, sdf.d),
+  uSpec: tex(spec.n, 1, gl.RGBA32F, gl.RGBA, gl.FLOAT, spec.out),
+};
+T.uPage = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, T.uPage);
+gl.texImage2D(gl.TEXTURE_2D, 0, gl.SRGB8_ALPHA8, gl.RGBA, gl.UNSIGNED_BYTE, page());
+for (const [k, v] of [["MIN_FILTER", gl.LINEAR], ["MAG_FILTER", gl.LINEAR], ["WRAP_S", gl.CLAMP_TO_EDGE], ["WRAP_T", gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, gl["TEXTURE_" + k], v);
+mark("page");
+
+// 1. the lamp
+const photon = program(PHOTON_VS, PHOTON_FS), onPage = buffer(CAUSTIC.px, CAUSTIC.py), inGlass = buffer(1104, 555);
+const throwX = (P.height + 0.03) / Math.tan(P.keyEl * deg), kd = dir(P.keyAz, 0);
+const sx = -kd[0] * throwX, sy = -kd[1] * throwX; // how far the top of the glass throws its shadow
+const aim = [BOX.x0 + Math.min(0, sx) - 0.02, BOX.y0 + Math.min(0, sy) - 0.02];
+aim.push(BOX.x1 + Math.max(0, sx) + 0.02 - aim[0], BOX.y1 + Math.max(0, sy) + 0.02 - aim[1]);
+const BATCH = 1 << 20, batches = Math.ceil((PHOTONS * 1e6) / BATCH);
+gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE);
+const throwLight = async (mode, target, land, texel, count) => {
+  use(photon, target, T); gl.uniform1i(photon.u.uMode, mode); gl.uniform4f(photon.u.uAim, ...aim); gl.uniform4f(photon.u.uLand, ...land);
+  gl.uniform1f(photon.u.uPower, (P.keyE * aim[2] * aim[3]) / (count * BATCH) / texel);
+  for (let i = 0; i < count; i++) { gl.uniform1ui(photon.u.uSeed, 1000003 * (mode + 1) + i); gl.drawArrays(gl.POINTS, 0, BATCH); if (i % 4 === 3) await done(); }
+};
+await throwLight(0, onPage, [CAUSTIC.x0, CAUSTIC.y0, CAUSTIC.w, CAUSTIC.h], (CAUSTIC.w * CAUSTIC.h) / (CAUSTIC.px * CAUSTIC.py), batches);
+const gw = BOX.x1 - BOX.x0, gh = BOX.y1 - BOX.y0;
+await throwLight(1, inGlass, [BOX.x0, BOX.y0, gw, gh], (gw * gh * P.height) / (1104 * 555), Math.ceil(batches / 4));
+await done(); mark("photons");
+T.uCaustic = onPage.t; T.uInner = inGlass.t;
+
+// 2. the camera
+const film = buffer(W, H), camera = program(quad, CAMERA_FS), TILES = Math.max(1, Math.round((W * H) / 380000));
+use(camera, film, T); gl.uniform2f(camera.u.uRes, W, H); gl.enable(gl.SCISSOR_TEST);
+for (let s = 0; s < SPP; s++) {
+  gl.uniform1ui(camera.u.uPass, s);
+  for (let i = 0; i < TILES; i++) {
+    const y0 = Math.floor((H * i) / TILES), y1 = Math.floor((H * (i + 1)) / TILES);
+    gl.scissor(0, y0, W, y1 - y0); gl.drawArrays(gl.TRIANGLES, 0, 3); await done();
+  }
+  document.title = `exposing ${s + 1}/${SPP}`;
+}
+gl.disable(gl.SCISSOR_TEST); gl.disable(gl.BLEND); mark("camera");
+
+// 3. the darkroom
+const soft = program(quad, BLUR_FS), small = (d) => buffer(Math.ceil(W / d), Math.ceil(H / d)), glare = [];
+let src = film;
+for (const [i, d] of [4, 16, 64].entries()) {
+  const a = small(d), b = small(d), c = small(d);
+  use(soft, a, { uT: src.t }); gl.uniform1f(soft.u.uSig, 0); gl.drawArrays(gl.TRIANGLES, 0, 3);
+  for (const [from, to, x, y] of [[a, b, 1, 0], [b, c, 0, 1]]) {
+    use(soft, to, { uT: from.t }); gl.uniform1f(soft.u.uSig, [3, 3.5, 3.5][i] * (W / 2400) + 0.5); gl.uniform1f(soft.u.uK, 1); gl.uniform2f(soft.u.uD, x, y); gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+  glare.push(c); src = a;
+}
+const develop = program(quad, DEVELOP_FS);
+use(develop, null, { uT: film.t, uB1: glare[0].t, uB2: glare[1].t, uB3: glare[2].t }); gl.uniform2f(develop.u.uRes, W, H);
+gl.drawArrays(gl.TRIANGLES, 0, 3); await done(); mark("develop");
+
+const blob = await new Promise((r) => canvas.toBlob(r, "image/png"));
+await fetch(`/shot/${NAME}.png`, { method: "POST", body: blob }); mark("posted");
+document.title = "ready";
+</script>

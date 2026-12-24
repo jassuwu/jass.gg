@@ -1,0 +1,64 @@
+---
+/* Vercel Web Analytics, as the one tag it comes down to.
+
+   The package's own Astro component ships 2.8 KB of inline module in every
+   page to work out a script URL, build this tag, and append it. All of that is
+   known at build time, so it happens here instead, and the critical HTML gets
+   a kilobyte back. The attributes are the ones `inject()` sets in
+   @vercel/analytics 2.0.1, and the script reads them the same way (it only
+   ever looks at `document.currentScript.dataset`), so the dashboard cannot
+   tell the two apart. The package stays in package.json as the reference; to
+   go back, render its component in Layout.astro.
+
+   CLIENT_CONFIG is written into the build by Vercel. It holds the per-project
+   path the beacon is served from, which is what an ad blocker's list of
+   well-known paths does not contain. Off Vercel none of this renders at all. */
+interface Config {
+  analytics?: Partial<
+    Record<
+      "scriptSrc" | "viewEndpoint" | "eventEndpoint" | "sessionEndpoint",
+      string
+    >
+  >;
+}
+
+const env = import.meta.env;
+const raw = env.PUBLIC_VERCEL_OBSERVABILITY_CLIENT_CONFIG as string | undefined;
+const base = env.PUBLIC_VERCEL_OBSERVABILITY_BASEPATH as string | undefined;
+
+let config: Config["analytics"] = {};
+try {
+  config = (JSON.parse(raw ?? "{}") as Config).analytics ?? {};
+} catch {
+  /* A shape we don't know means the default path, which always works. */
+}
+
+const rooted = (url?: string) =>
+  url && (url.startsWith("/") || url.startsWith("http") ? url : `/${url}`);
+const src =
+  rooted(config.scriptSrc) ??
+  (base ? rooted(`${base}/insights/script.js`) : "/_vercel/insights/script.js");
+
+const path = Astro.url.pathname;
+const queue = `window.vaq=[["pageview",${JSON.stringify({ route: path, path })}]];window.va=(...a)=>vaq.push(a)`;
+const onVercel = env.PROD && (process.env.VERCEL || raw || base);
+---
+
+{onVercel && <script is:inline set:html={queue} />}
+{
+  onVercel && (
+    <script
+      is:inline
+      defer
+      fetchpriority="low"
+      src={src}
+      data-sdkn="@vercel/analytics/astro"
+      data-sdkv="2.0.1"
+      data-disable-auto-track="1"
+      data-view-endpoint={rooted(config.viewEndpoint)}
+      data-event-endpoint={rooted(config.eventEndpoint)}
+      data-session-endpoint={rooted(config.sessionEndpoint)}
+      data-endpoint={base && rooted(`${base}/insights`)}
+    />
+  )
+}

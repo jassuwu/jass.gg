@@ -35,7 +35,7 @@
  * that never catches anything has nothing to say.
  */
 
-import { entry } from "@/scripts/friend";
+import { entry, isOccupied, scenery } from "@/scripts/friend";
 import { play } from "@/scripts/sound";
 
 const ROW = 'li[data-entry="onandemo.js"]';
@@ -165,13 +165,25 @@ async function chase(): Promise<void> {
   const { onandemo } = await import("onandemo");
   const destroy = onandemo({ persist: false });
   whenMounted((el) => {
+    scenery(el, true);
     const stopWatching = watchForCatch(el);
-    window.setTimeout(() => {
+    const until = performance.now() + CHASE_MS;
+    let called = false;
+    /* Escape calls the cat off. So does another act taking the page: a cat
+       running about in somebody else's scene is a stray. */
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === "Escape") called = true;
+    };
+    addEventListener("keydown", onKey);
+    const timer = window.setInterval(() => {
+      if (!called && !isOccupied() && performance.now() < until) return;
+      window.clearInterval(timer);
+      removeEventListener("keydown", onKey);
       stopWatching();
       const east = parseFloat(el.style.left) + CELL / 2 > window.innerWidth / 2;
       destroy();
       exitRun(el, east);
-    }, CHASE_MS);
+    }, TICK_MS);
   });
 }
 

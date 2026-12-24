@@ -1,15 +1,20 @@
-"""Regenerate the identity assets — the link-preview card and the favicon.
+"""Regenerate the identity assets: the favicons, and the name in a terminal.
 
     python3 .scratch/site-rewrite/tools/identity.py
 
-Run it from the repo root. Needs fontTools (`pip install fonttools`) and the
-`sharp` that Astro already installs, and nothing else. It writes:
+Run it from the repo root. Needs fontTools with brotli (`pip install
+"fonttools[woff]"`) and the `sharp` that Astro already installs, and nothing
+else. It writes:
 
-    public/og.png       1200x630, the card Discord and Twitter show
-    public/favicon.svg  the tab mark, and what every current browser uses
-    public/favicon.png  32x32, for the browsers that predate SVG favicons
+    public/favicon.svg           the tab mark, what every current browser uses
+    public/favicon.png           96x96, for search results and older browsers
+    public/apple-touch-icon.png  180x180, for a home screen
+    src/wordmark.json            the wordmark in half blocks, for `curl`
 
-WHY IT WORKS THIS WAY. These are four words and one letter, drawn maybe once a
+The link-preview cards are photographs, not drawings, so they have their own
+darkroom: `.scratch/overnight/cards/`.
+
+WHY IT WORKS THIS WAY. This is one word and one letter, drawn maybe once a
 year, so the usual answer — satori, a headless browser, a build-time
 integration — would add a dependency and a build step to produce files that
 never change. Instead fontTools reads the site's own woff2 files and hands back
@@ -18,12 +23,12 @@ rasteriser is then drawing shapes rather than setting type: no font installed
 anywhere, output identical on any machine, and the assets cannot drift from the
 faces the page uses because they are cut from the same files.
 
-Both marks are the site in dark mode, which is forced rather than chosen. In
-dark mode `accent` *is* the invariant lime, so the wordmark on the card is the
-same colour as the wordmark on the page; light mode would have to compromise
-(see CONTEXT.md), and neither an OG image nor a favicon can respond to a theme.
+The colours are the site's unthemed pair, `on-accent` on `accent-mark`, because
+a favicon can't follow a theme.
 """
 
+import json
+import math
 import subprocess
 import sys
 import tempfile
@@ -38,11 +43,8 @@ FONTS = ROOT / "src" / "fonts"
 PUBLIC = ROOT / "public"
 
 HAND = FONTS / "Excalifont-Regular.woff2"
-MACHINE = FONTS / "IoskeleyMono-Regular.woff2"
 
-BG = "#0a0a0a"  # --color-background, dark
 LIME = "#d4fd80"  # --color-accent-mark
-MUTED = "#a1a1a1"  # --color-muted-foreground, dark
 ON_ACCENT = "#0a0a0a"  # --color-on-accent
 
 
@@ -72,62 +74,6 @@ def glyphs(font_path, text):
             )
         pen_x += hmtx[name][0]
     return "".join(paths), box, upm
-
-
-def baseline(font_path, text, size, x, y, tracking=0.0):
-    """A group drawing `text` with its baseline origin at (x, y), in px."""
-    font = TTFont(font_path)
-    upm = font["head"].unitsPerEm
-    cmap, gs, hmtx = font.getBestCmap(), font.getGlyphSet(), font["hmtx"]
-    scale = size / upm
-
-    paths, pen_x = [], 0.0
-    for ch in text:
-        name = cmap[ord(ch)]
-        pen = SVGPathPen(gs)
-        gs[name].draw(pen)
-        if d := pen.getCommands():
-            paths.append(f'<path d="{d}" transform="translate({pen_x:.2f} 0)"/>')
-        pen_x += hmtx[name][0] + tracking / scale
-
-    # Font units are y-up and SVG is y-down, so the group carries one flip and
-    # the glyph paths themselves are left exactly as the font drew them.
-    return (
-        f'<g transform="translate({x} {y}) scale({scale:.6f} {-scale:.6f})">'
-        f'{"".join(paths)}</g>'
-    )
-
-
-# ---------------------------------------------------------------- the card
-
-CARD_W, CARD_H = 1200, 630  # 1.91:1, what Twitter and Discord lay out against
-
-# Found by rendering and looking, not by formula. Two constraints worth not
-# breaking:
-#
-#   - Excalifont's `j` throws its descender tail well to the LEFT of the stem,
-#     so the address needs real clearance beneath the word or the tail lands on
-#     it. That is why the gap looks oversized as a number and correct on screen.
-#   - The address aligns to the `j`'s STEM, not to the ink edge of the block.
-#     Aligning to the ink hangs it under the tail and reads as a mistake.
-#
-# The pair is left-aligned to each other and the pair is centred, which is what
-# the homepage does too: a left-aligned column, centred in the viewport.
-#
-# The card carries the wordmark and the address and nothing else. Both platforms
-# render og:title and og:description as text beside it, so anything the card
-# says in words, it says twice.
-WORDMARK = {"size": 300, "x": 316.7, "y": 315.6}
-ADDRESS = {"size": 32, "x": 343.5, "y": 482, "tracking": 2.0}
-
-
-def card():
-    return f"""<svg xmlns="http://www.w3.org/2000/svg" width="{CARD_W}" height="{CARD_H}" viewBox="0 0 {CARD_W} {CARD_H}">
-<rect width="{CARD_W}" height="{CARD_H}" fill="{BG}"/>
-<g fill="{LIME}">{baseline(HAND, "jass", **WORDMARK)}</g>
-<g fill="{MUTED}">{baseline(MACHINE, "jass.gg", **ADDRESS)}</g>
-</svg>
-"""
 
 
 # ------------------------------------------------------------- the favicon
@@ -167,6 +113,129 @@ def favicon():
     )
 
 
+# ---------------------------------------------------------- the terminal name
+
+COLS = 58  # leaves an 80-column window a margin on both sides
+FINE = 12  # samples per half block, each way
+
+# The wordmark as wet ink, in the 256 colours every terminal has. `#d7ff87` is
+# as close as that palette gets to the lime. A terminal's background is
+# somebody else's choice and lime is 1.16:1 on white, so the bead does the work
+# colour alone can't: a dark rim that holds the letter on a white window, a lime
+# body that holds it on a black one, and one window of light along the top.
+RAMP = [64, 106, 148, 191, 192, 192, 192, 193, 230, 231]
+
+
+def terminal():
+    """`jass` in half blocks, two pixels to a character, plain and in colour."""
+    paths, (x0, y0, x1, y1), _ = glyphs(HAND, "jass")
+    w = COLS
+    scale = w / (x1 - x0)
+    h = math.ceil((y1 - y0) * scale / 2) * 2
+    svg = (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{w * FINE}" height="{h * FINE}"'
+        f' viewBox="0 0 {w} {h}"><rect width="{w}" height="{h}" fill="#000"/>'
+        f'<g fill="#fff" transform="translate({-x0 * scale:.4f} {y1 * scale:.4f})'
+        f' scale({scale:.6f} {-scale:.6f})">{paths}</g></svg>'
+    )
+    W, H = w * FINE, h * FINE
+    raw = pixels(svg)
+    ink = [[raw[y * W + x] > 127 for x in range(W)] for y in range(H)]
+    depth = distance(ink, W, H)
+
+    # A bead: round across the stroke, flat-topped where the stroke is wide.
+    reach = 2.1 * FINE
+    height = [
+        [math.sqrt(1 - (1 - min(d / reach, 1)) ** 2) * reach if d else 0 for d in row]
+        for row in depth
+    ]
+    light = norm((-0.45, -0.75, 0.62))
+    half = norm((light[0], light[1], light[2] + 1))
+
+    def shade(x, y):
+        at = lambda i, j: height[min(max(j, 0), H - 1)][min(max(i, 0), W - 1)]
+        n = norm((at(x - 2, y) - at(x + 2, y), at(x, y - 2) - at(x, y + 2), 4))
+        lit = max(sum(a * b for a, b in zip(n, light)), 0)
+        shine = max(sum(a * b for a, b in zip(n, half)), 0) ** 60
+        # What went in at the top comes out at the bottom: the far edge glows.
+        through = max(-(n[0] * light[0] + n[1] * light[1]), 0) * 0.42
+        return 0.02 + 0.8 * lit * (0.3 + 0.7 * n[2]) + through * n[2] + 0.55 * shine
+
+    grid = []
+    for cy in range(h):
+        line = []
+        for cx in range(w):
+            cell = [
+                shade(x, y)
+                for y in range(cy * FINE, (cy + 1) * FINE)
+                for x in range(cx * FINE, (cx + 1) * FINE)
+                if ink[y][x]
+            ]
+            if len(cell) < FINE * FINE * 0.45:
+                line.append(None)
+            else:
+                v = min(sum(cell) / len(cell), 0.999)
+                line.append(RAMP[int(v * len(RAMP))])
+        grid.append(line)
+
+    plain, colour = [], []
+    for y in range(0, h, 2):
+        p, c, now = "", "", ""
+        for top, low in zip(grid[y], grid[y + 1]):
+            if top is None and low is None:
+                ch, sgr = " ", ""
+            elif low is None:
+                ch, sgr = "\u2580", f"38;5;{top}"
+            elif top is None:
+                ch, sgr = "\u2584", f"38;5;{low}"
+            else:
+                ch, sgr = "\u2580", f"38;5;{top};48;5;{low}"
+            if sgr != now:
+                c += "\x1b[0m" if not sgr else f"\x1b[0;{sgr}m"
+                now = sgr
+            c += ch
+            p += "\u2588" if top and low else ch
+        plain.append(p.rstrip())
+        colour.append(c + "\x1b[0m" if now else c.rstrip())
+    return {"plain": plain, "colour": colour}
+
+
+def norm(v):
+    size = math.sqrt(sum(a * a for a in v)) or 1
+    return tuple(a / size for a in v)
+
+
+def distance(ink, W, H):
+    """How deep inside the ink each sample is. Two sweeps, near enough to round."""
+    far = 1e9
+    d = [[far if on else 0.0 for on in row] for row in ink]
+    near = [(-1, 0, 1), (0, -1, 1), (-1, -1, math.sqrt(2)), (1, -1, math.sqrt(2))]
+    for flip in (1, -1):
+        for y in range(H) if flip > 0 else range(H - 1, -1, -1):
+            for x in range(W) if flip > 0 else range(W - 1, -1, -1):
+                if not d[y][x]:
+                    continue
+                for dx, dy, cost in near:
+                    i, j = x + dx * flip, y + dy * flip
+                    from_there = d[j][i] if 0 <= i < W and 0 <= j < H else 0.0
+                    d[y][x] = min(d[y][x], from_there + cost)
+    return d
+
+
+def pixels(svg):
+    """One byte per pixel, straight out of sharp."""
+    code = """
+    const sharp = require("sharp");
+    const chunks = [];
+    process.stdin.on("data", (c) => chunks.push(c)).on("end", async () => {
+      process.stdout.write(await sharp(Buffer.concat(chunks)).greyscale().raw().toBuffer());
+    });
+    """
+    return subprocess.run(
+        ["node", "-e", code], input=svg.encode(), cwd=ROOT, check=True, capture_output=True
+    ).stdout
+
+
 # ------------------------------------------------------------------ output
 
 # Rasterise well above the target and scale down: librsvg's own antialiasing
@@ -196,22 +265,20 @@ def rasterise(svg, out, w, h, bg, density):
 
 
 def main():
-    rasterise(card(), PUBLIC / "og.png", CARD_W, CARD_H, BG, 288)
-
     mark = favicon()
     (PUBLIC / "favicon.svg").write_text(mark)
-    # The PNG is a fallback for browsers that predate SVG favicons, and 32 is
-    # the only size worth shipping: 16 is what a tab shows and every browser
-    # downscales cleanly to it, while anything larger is an icon nobody asks
-    # this site for.
-    rasterise(mark, PUBLIC / "favicon.png", 32, 32, LIME, 1200)
+    # Browsers that predate SVG favicons use this one, and so does Google, whose
+    # list of formats has no SVG in it and which asks for more than 48px.
+    rasterise(mark, PUBLIC / "favicon.png", 96, 96, LIME, 1200)
     # iOS Add-to-Home-Screen asks for this one; without it the tile is a page
     # screenshot. Full-bleed square — iOS rounds the corners itself.
     rasterise(mark, PUBLIC / "apple-touch-icon.png", 180, 180, LIME, 1200)
 
-    for name in ("og.png", "favicon.svg", "favicon.png", "apple-touch-icon.png"):
-        p = PUBLIC / name
-        print(f"  {name:14} {p.stat().st_size:>7,} bytes", file=sys.stderr)
+    word = ROOT / "src" / "wordmark.json"
+    word.write_text(json.dumps(terminal(), indent=2) + "\n")
+
+    for p in (*(PUBLIC / n for n in ("favicon.svg", "favicon.png", "apple-touch-icon.png")), word):
+        print(f"  {p.name:22} {p.stat().st_size:>7,} bytes", file=sys.stderr)
 
 
 main()

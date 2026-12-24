@@ -1,0 +1,20 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>cutting room</title>
+<canvas style="width: 100%"></canvas>
+<script type="module">
+  await import(`/__film/take/edit.js?${Date.now()}`);
+  /* edit.html?name=a&from=0&to=55&w=960&h=540&step=2 */
+  const q = new URLSearchParams(location.search);
+  const n = (k) => (q.has(k) ? Number(q.get(k)) : undefined);
+  if (q.has("name"))
+    window.edit.render({
+      name: q.get("name"),
+      from: n("from"),
+      to: n("to"),
+      w: n("w"),
+      h: n("h"),
+      step: n("step"),
+      tall: q.has("tall"),
+    });
+</script>

@@ -1,0 +1,32 @@
+What quilt's grass sounds like with RTX on, for its act on this site. These are
+quilt's own five files as they are, and quilt cut them from these recordings on
+Freesound:
+
+brush.mp3    a quick hand in the grass
+comb.mp3     a slow one, and the dry stubble
+Source:  575455 by TRP, somebody walking slowly through tall, dry grass
+         https://freesound.org/people/TRP/sounds/575455/
+Used:    brush 4-8, 12-16, 28-32, 64-72 and 88-92 s
+         comb 36-44, 48-52, 60-64, 76-80 and 104-108 s
+
+evening.mp3  the meadow until it's dark
+Source:  857809 by myLoop
+         https://freesound.org/people/myLoop/sounds/857809/
+Used:    2-29 s
+
+night.mp3    the crickets after that
+Source:  521844 by MrFossy
+         https://freesound.org/people/MrFossy/sounds/521844/
+Used:    6-33 s
+
+wind.mp3     a gust
+Source:  613960 by Garuda1982
+         https://freesound.org/people/Garuda1982/sounds/613960/
+Used:    51-63 s
+
+Licence: CC0 1.0, all of them. Checked on each page on 24 December 2026.
+
+Changed: cut from Freesound's own high quality previews. The low end is off all
+of them, and the pieces of brush and comb are evened out and joined. evening has
+the insects that hold one note at 4.5 kHz turned down, and night and wind have
+less at the top. Those three are loops, with the end faded into the start.

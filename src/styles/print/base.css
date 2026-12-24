@@ -1,0 +1,38 @@
+/* PRINT, for both pages. Paper is the one medium where this site's central
+   decision stops working: links carry no decoration at rest and nothing can be
+   hovered, so every link on the sheet is just a word. Printing the address
+   beside it is the only way the page survives leaving the screen.
+
+   This file is all that a browser too old for container units gets, and it is
+   enough: a plain page, dark on light, with every address on it.
+
+   One line handles the palette. `light-dark()` resolves against `color-scheme`,
+   so forcing it here converts every themed token at once, and somebody printing
+   at night doesn't get a black page or white text on nothing. */
+@media print {
+  :root {
+    color-scheme: light;
+  }
+  [data-window],
+  main canvas {
+    display: none;
+  }
+
+  /* `mailto:` stays on: the scheme is one word everybody can read past, and
+     the alternative is jass's address hardcoded in a stylesheet. */
+  a[href^="http"]::after,
+  a[href^="mailto:"]::after {
+    content: " " attr(href);
+  }
+  /* A site-relative address gets its host back, because "/resume.pdf" on a
+     sheet of paper is not something anyone can type into anything. */
+  a[href^="/"]::after {
+    content: " https://jass.gg" attr(href);
+  }
+  /* An address is a fact, so it prints in the machine role. */
+  a::after {
+    font-family: var(--font-ioskeley);
+    font-size: 0.8em;
+    overflow-wrap: anywhere;
+  }
+}

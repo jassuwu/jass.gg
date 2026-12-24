@@ -1,10 +1,12 @@
 ---
 import { getCollection } from "astro:content";
 
+import Facts from "@/components/Facts.astro";
 import Footer from "@/components/Footer.astro";
+import Paper from "@/components/Paper.astro";
 import Wordmark from "@/components/Wordmark.astro";
 import { SOCIALS } from "@/constants";
-import { CLOSER, CLOSER_ASIDE, INTRO, TAGLINE } from "@/intro";
+import { CLOSER, CLOSER_ASIDE, INTRO, SUMMARY, TAGLINE } from "@/intro";
 import Layout from "@/layouts/Layout.astro";
 
 const projects = (await getCollection("projects")).sort(
@@ -68,10 +70,21 @@ const LIST = "mt-3 space-y-2 text-body leading-[1.4]";
 //
 // The intro is jass's, verbatim, and it lives in `src/intro.ts` — three things
 // quote it now, so it has one home. Read the comment there before touching it.
+
+// AGENT DRAFT — jass rewrites. Nobody sees it: it is read aloud in place of the
+// picture when a link to the site is shared.
+const CARD = {
+  src: "/og.jpg",
+  alt: "jass, in wet lime ink",
+};
 ---
 
-<Layout title="jass.gg" description={TAGLINE}>
-  <main class="mx-auto w-full max-w-2xl px-6 py-12 sm:py-16">
+<Layout
+  title={`jass.gg | ${TAGLINE.slice(0, -1)}`}
+  shareTitle={TAGLINE}
+  description={SUMMARY}
+  card={CARD}>
+  <main class="h-card mx-auto w-full max-w-2xl px-6 py-12 sm:py-16">
     <header>
       <Wordmark />
 
@@ -88,7 +101,7 @@ const LIST = "mt-3 space-y-2 text-body leading-[1.4]";
       edge and does not. Narrowing the container instead would fix this and make
       the longest entry wrap on desktop, which is a worse trade. */
       }
-      <p class="mt-8 max-w-[34rem] text-body">{INTRO}</p>
+      <p class="p-note mt-8 max-w-[34rem] text-body">{INTRO}</p>
 
       {
         /* The closer, and the whole reason the socials row below it stops being
@@ -100,10 +113,12 @@ const LIST = "mt-3 space-y-2 text-body leading-[1.4]";
       the same breath. The size gap is doing the work the line break used to do,
       and doing it better.
 
-      `whitespace-nowrap` because the pair does not fit one line at 390px and
-      never will. Left alone it breaks mid-phrase and reads as an accident; held
+      `inline-block` because the pair does not fit one line at 390px and never
+      will. Left alone it breaks mid-phrase and reads as an accident; held
       together it drops whole onto a second line, which is exactly how it looked
       as its own paragraph. Desktop gets the single line, mobile loses nothing.
+      It was `whitespace-nowrap`, which does the same until the text itself is
+      doubled on a narrow phone; then it ran off the page instead of wrapping.
 
       accent-quiet, not accent: this page's one full-strength accent belongs to
       the wordmark. `/404` runs the same shape at full accent because it has no
@@ -112,7 +127,7 @@ const LIST = "mt-3 space-y-2 text-body leading-[1.4]";
       }
       <p class="mt-5 text-body">
         {CLOSER}{" "}
-        <span class="font-hand text-micro whitespace-nowrap text-accent-quiet"
+        <span class="inline-block font-hand text-micro text-accent-quiet"
           >{CLOSER_ASIDE}</span
         >
       </p>
@@ -125,6 +140,7 @@ const LIST = "mt-3 space-y-2 text-body leading-[1.4]";
       of it. */
       }
       <ul
+        role="list"
         class="-my-1 mt-7 flex flex-wrap gap-x-4 font-machine text-meta text-muted-foreground">
         {
           /* `rel="me"` is the IndieWeb's identity handshake, and it is the
@@ -133,14 +149,35 @@ const LIST = "mt-3 space-y-2 text-body leading-[1.4]";
         profiles are me"; github already links back to jass.gg, which is the
         other half of the proof, and anything that verifies rel=me — Mastodon,
         IndieAuth — gets a real answer. The résumé doesn't carry it because a
-        document is not an identity. Zero rendered pixels. */
+        document is not an identity. Zero rendered pixels.
+
+        The résumé is also the only link here that opens a file, and a link
+        that hands you a PDF should say so. It says it to a screen reader
+        (WCAG 2.4.4); the row on screen keeps jass's one word.
+
+        `role="list"` on the lists because Safari stops calling a list a list
+        when its bullets are styled away, and VoiceOver counting the entries
+        out loud is the volume argument, spoken. */
         }
         {
           SOCIALS.map((social) => (
             <li>
               <a
-                class="inline-block py-1"
+                class:list={[
+                  "inline-block py-1",
+                  social.href.startsWith("mailto:")
+                    ? "u-email"
+                    : !social.href.startsWith("/") && "u-url",
+                ]}
                 href={social.href}
+                type={
+                  social.href.endsWith(".pdf") ? "application/pdf" : undefined
+                }
+                aria-label={
+                  social.href.endsWith(".pdf")
+                    ? `${social.label} (pdf)`
+                    : undefined
+                }
                 rel={social.href.startsWith("/") ? undefined : "me"}>
                 {social.label}
               </a>
@@ -151,10 +188,20 @@ const LIST = "mt-3 space-y-2 text-body leading-[1.4]";
     </header>
 
     {
+      /* The page is also an h-card, the IndieWeb's business card: a name, a line,
+    an address, and the profiles that vouch for it. Feed readers and webmention
+    tools read it. It is class names on what was already here, which style
+    nothing, and these two for the parts the page shows without saying: the name
+    is drawn rather than typed, and no page links to itself. */
+    }
+    <data class="p-name" value="jass"></data>
+    <data class="u-url u-uid" value={Astro.site?.href}></data>
+
+    {
       SECTIONS.map((section) => (
         <section id={section.id} class={SECTION}>
           <h2 class={HEADING}>{section.id}</h2>
-          <ul class={LIST}>
+          <ul role="list" class={LIST}>
             {section.entries.map((entry) => (
               // No separator between name and line: foreground against muted
               // does that work. A dash here collided with the dashes inside
@@ -175,9 +222,22 @@ const LIST = "mt-3 space-y-2 text-body leading-[1.4]";
               // The markup stays uniform; the name stays a pure link.
               // `data-entry` is the handle the demo modules select by — the
               // friend finds a row by the name of the thing it performs.
+              //
+              // `spoken` is for a line that is a drawing rather than words:
+              // it is what a screen reader says instead of three symbols.
+              //
+              // The space between the name and the line is real, and its
+              // width (0.264em in Baskervville) comes back out of the margin,
+              // so it moves nothing. Without it the two were one word:
+              // "andrew-dictatemy take" to anyone who copied the row, read it
+              // in reader mode or fed it to a machine, and too long to wrap
+              // on a phone with the text doubled.
               <li class="group" data-entry={entry.data.name}>
-                <a href={destination(entry)}>{entry.data.name}</a>
-                <span class="ml-2 text-muted-foreground transition-colors duration-150 group-has-[a:hover]:text-foreground">
+                <a href={destination(entry)}>{entry.data.name}</a>{" "}
+                <span
+                  role={entry.data.spoken ? "img" : undefined}
+                  aria-label={entry.data.spoken}
+                  class="ml-[calc(0.5rem-0.264em)] text-muted-foreground transition-colors duration-150 group-has-[a:hover]:text-foreground">
                   {entry.data.description}
                 </span>
               </li>
@@ -205,46 +265,21 @@ const LIST = "mt-3 space-y-2 text-body leading-[1.4]";
 
     <Footer />
   </main>
+  <Facts />
+  <Paper is="plane" />
 </Layout>
 
 <script>
-  /* The friend's call sheet. Every act on the page registers here and
-     nowhere else — one module per detail, one agent per module, so no two
-     bits ever edit the same file. A module owns everything about its act:
-     finding its element, its styles, its assets, its degradation. The
-     throwaway wave that proved the mechanism died here, replaced by the
-     real cast. */
-  import { register as agentsGag } from "@/scripts/demos/agents-gag";
-  import { register as aulaF75Max } from "@/scripts/demos/aula-f75-max-playground";
-  import { register as dictateSong } from "@/scripts/demos/andrew-dictate-song";
-  import { register as assSlap } from "@/scripts/demos/ass-slap";
-  import { register as closerSweep } from "@/scripts/demos/closer-sweep";
-  import { register as incomerankAscent } from "@/scripts/demos/incomerank-ascent";
-  import { register as liquidGlass } from "@/scripts/demos/liquid-glass";
-  import { register as mojifyTextVideo } from "@/scripts/demos/mojify-text-video";
-  import { register as musicToMyAi } from "@/scripts/demos/music-to-my-ai";
-  import { register as onandemoCat } from "@/scripts/demos/onandemo-cat";
-  import { register as quilt } from "@/scripts/demos/quilt";
-  import { register as toysWobble } from "@/scripts/demos/toys-wobble";
-  import { register as vergilCut } from "@/scripts/demos/vergil-cut";
-
-  agentsGag();
-  aulaF75Max();
-  dictateSong();
-  assSlap();
-  closerSweep();
-  incomerankAscent();
-  liquidGlass();
-  mojifyTextVideo();
-  musicToMyAi();
-  onandemoCat();
-  quilt();
-  toysWobble();
-  vergilCut();
+  /* The friend's call sheet. The acts are registered in `cast.ts`, which this
+     brings in once the page is finished. Nothing else belongs in this block. */
+  import "@/scripts/call-sheet";
 </script>
 
-<style>
-  /* THE SECTION YOU ASKED FOR SIGNS ITSELF. The page has no nav, so nobody
+<style is:global>
+  /* Global because this page is the only one with a section, and scoping two
+     rules would put an attribute on every element of it.
+
+     THE SECTION YOU ASKED FOR SIGNS ITSELF. The page has no nav, so nobody
      arrives at /#things or /#toys from inside the page — an anchor arrival is
      always someone who followed a shared link. When they land, the heading
      draws the same 2px lime stroke a link draws on hover, holds it a beat,

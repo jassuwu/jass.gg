@@ -61,6 +61,7 @@
  * dead. Reduced motion flipping on mid-flood: everything drains (removed).
  * No sound in this pass.
  */
+import { createWatch } from "./water-404-watch";
 
 /* ---- the vendored physics (Water.cs, adapted) ---- */
 
@@ -77,6 +78,9 @@ const FULL_PASSES = 8;
 /* ---- scenario tuning ---- */
 
 const STEP = 1 / 60;
+/** This water never quite stops rising. Left alone for this long it does,
+ * seconds. */
+const BORED = 180;
 /** css px between columns. Doubles if the frame budget slips. */
 const BASE_SPACING = 6;
 /** rise: level(t) = RISE_MAX * (1 - e^(-t/RISE_TAU)), t from the first
@@ -388,6 +392,7 @@ export function start(): void {
 
   const frame = (now: number): void => {
     raf = requestAnimationFrame(frame);
+    watch.rest(BORED);
     const raw = (now - last) / 1000;
     last = now;
     acc += Math.min(raw, 0.05);
@@ -418,16 +423,16 @@ export function start(): void {
     }
   };
 
-  const onVis = (): void => {
-    if (document.hidden) {
-      cancelAnimationFrame(raf);
-      raf = 0;
-    } else if (!raf) {
-      last = performance.now();
-      raf = requestAnimationFrame(frame);
-    }
+  const play = (): void => {
+    if (raf) return;
+    last = performance.now();
+    raf = requestAnimationFrame(frame);
   };
-  document.addEventListener("visibilitychange", onVis);
+  const pause = (): void => {
+    cancelAnimationFrame(raf);
+    raf = 0;
+  };
+  const watch = createWatch(play, pause);
 
   /* Debounced, and split by axis: iOS fires resize on every URL-bar
      collapse — which is to say on scrolling — and the old undebounced
@@ -451,10 +456,18 @@ export function start(): void {
      so the water doesn't freeze — it was never there. */
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   const drain = (): void => {
-    if (!reduced.matches) return;
+    if (reduced.matches) stop();
+  };
+  /* and so did anyone who pressed Escape (WCAG 2.2.2) */
+  const onKey = (e: KeyboardEvent): void => {
+    if (e.key === "Escape") stop();
+  };
+  addEventListener("keydown", onKey);
+  const stop = (): void => {
+    removeEventListener("keydown", onKey);
     cancelAnimationFrame(raf);
     window.clearTimeout(resizeTimer);
-    document.removeEventListener("visibilitychange", onVis);
+    watch.destroy();
     removeEventListener("resize", onResize);
     removeEventListener("pointermove", onMove);
     scheme.removeEventListener("change", readInk);
@@ -463,6 +476,5 @@ export function start(): void {
   };
   reduced.addEventListener("change", drain);
 
-  last = performance.now();
-  raf = requestAnimationFrame(frame);
+  play();
 }

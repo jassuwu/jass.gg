@@ -40,7 +40,11 @@
  * the whole act is.
  */
 
+import { control, isOccupied, saving } from "@/scripts/friend";
 import { play } from "@/scripts/sound";
+
+/* Type only: the xylophone itself arrives when a hand gets near the word. */
+import type { Letters } from "./toys-fling";
 
 const reduced = matchMedia("(prefers-reduced-motion: reduce)");
 
@@ -55,31 +59,28 @@ const HZ = [523.25, 659.25, 587.33, 783.99];
    which is simply what a struck idiophone does — and a quieter second
    harmonic dies first, the brief wooden edge that says mallet, not beep.
    Peaks sum to 1 so the tier gain staged by the bus is the ceiling. */
-function ding(i: number): void {
+function strike(i: number, ctx: AudioContext, out: AudioNode): void {
   const f = HZ[i % HZ.length];
-  play({
-    tier: "whisper",
-    synth(ctx, out) {
-      const t = ctx.currentTime;
-      for (const [mult, peak, tail] of [
-        [1, 0.85, 0.45],
-        [2, 0.15, 0.12],
-      ]) {
-        const o = ctx.createOscillator();
-        o.frequency.value = f * mult;
-        const g = ctx.createGain();
-        /* Exponential ramps can't touch zero; 1e-4 of a whisper is silence.
-           The 4ms rise is only there so the strike doesn't click. */
-        g.gain.setValueAtTime(1e-4, t);
-        g.gain.exponentialRampToValueAtTime(peak, t + 0.004);
-        g.gain.exponentialRampToValueAtTime(1e-4, t + tail);
-        o.connect(g).connect(out);
-        o.start(t);
-        o.stop(t + tail);
-      }
-    },
-  });
+  const t = ctx.currentTime;
+  for (const [mult, peak, tail] of [
+    [1, 0.85, 0.45],
+    [2, 0.15, 0.12],
+  ]) {
+    const o = ctx.createOscillator();
+    o.frequency.value = f * mult;
+    const g = ctx.createGain();
+    /* Exponential ramps can't touch zero; 1e-4 of a whisper is silence.
+       The 4ms rise is only there so the strike doesn't click. */
+    g.gain.setValueAtTime(1e-4, t);
+    g.gain.exponentialRampToValueAtTime(peak, t + 0.004);
+    g.gain.exponentialRampToValueAtTime(1e-4, t + tail);
+    o.connect(g).connect(out);
+    o.start(t);
+    o.stop(t + tail);
+  }
 }
+const ding = (i: number): void =>
+  play({ tier: "whisper", synth: (ctx, out) => strike(i, ctx, out) });
 
 /* Two and a half swings, decayed to nothing. The sine ends on a zero
    crossing, so the last keyframe is exactly the rest pose — no snap when
@@ -109,16 +110,90 @@ export function register(): void {
   if (!h2 || !word) return;
   h2.setAttribute("aria-label", word);
   h2.textContent = "";
+
+  /* Nothing is on the page yet to be left, so the way out of the wait is kept
+     here: a letter does not fly for somebody who has gone on. Going on to the
+     next letter is not that. */
+  const waiting = (): AbortController => {
+    const gone = new AbortController();
+    const on = { capture: true, signal: gone.signal };
+    addEventListener(
+      "pointerdown",
+      (e) => h2.contains(e.target as Node) || gone.abort(),
+      on,
+    );
+    addEventListener(
+      "keydown",
+      (e) => /^(Escape|Tab)$/.test(e.key) && gone.abort(),
+      on,
+    );
+    return gone;
+  };
+
+  /* THROW ONE, OR TAP IT, AND IT PLAYS THE PAGE. Everything about that is next door, and
+     none of it is fetched until a pointer reaches the word. A failed fetch is
+     forgotten, so the next press asks again; until it lands, this is the label
+     it always was. */
+  const set: Letters = { h2, spans: [], kick, strike, waiting };
+  let fling: typeof import("./toys-fling") | undefined;
+  let asked: Promise<void> | undefined;
+  const fetchFling = (): Promise<void> =>
+    (asked ??= import("./toys-fling").then(
+      (m) => void (fling = m),
+      () => void (asked = undefined),
+    ));
+  /* A thumb needs more than 7px of letter. Each span carries an invisible pad
+     past the word's own edges; the inner sides stay put, so the pads tile
+     instead of stealing each other's presses. A mouse gets the letter as is. */
+  const thumb = matchMedia("(pointer: coarse)").matches;
+
+  /* THE KEYS PLAY IT TOO. The word is one tab stop. Enter or Space throws the
+     next letter, and typing t, o, y or s throws that one. Letters are only
+     heard while the word has focus, so nothing is taken from anyone's own
+     shortcuts. A mouse's click has a detail and was already a poke. */
+  const box = document.createElement("span");
+  box.setAttribute("aria-label", word);
+  control(box);
+  let turn = 0;
+  const key = (i: number): void => {
+    if (reduced.matches) return;
+    turn = i + 1;
+    const gone = waiting();
+    void fetchFling()
+      .then(() => fling?.hurl(set, i, gone.signal))
+      .then((flew) => {
+        if (flew || gone.signal.aborted) return;
+        const s = set.spans[i];
+        kick(s, s.getBoundingClientRect().left);
+        if (!isOccupied()) ding(i);
+      })
+      .finally(() => gone.abort());
+  };
+  box.addEventListener("click", (e) => {
+    if (!e.detail) key(turn % word.length);
+  });
+  box.addEventListener("keydown", (e) => {
+    const i = word.indexOf(e.key);
+    if (i < 0 || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+    e.preventDefault();
+    key(i);
+  });
   for (const [i, ch] of [...word].entries()) {
     const s = document.createElement("span");
     s.textContent = ch;
     s.setAttribute("aria-hidden", "true");
     /* transform-origin near the baseline so a letter pivots where it stands.
-       touch-action spares a tap the double-tap-zoom wait without stealing
-       the scroll; user-select keeps a fast run of pokes from becoming a text
-       selection — prefixed twice for safari. */
+       touch-action is off because a letter can be dragged: a swipe that
+       starts anywhere else still scrolls. user-select keeps a fast run of
+       pokes from becoming a text selection — prefixed twice for safari. */
     s.style.cssText =
-      "display:inline-block;transform-origin:50% 85%;touch-action:manipulation;-webkit-user-select:none;user-select:none";
+      "display:inline-block;transform-origin:50% 85%;touch-action:none;cursor:grab;-webkit-user-select:none;user-select:none";
+    if (thumb) {
+      s.style.position = "relative";
+      const pad = document.createElement("span");
+      pad.style.cssText = `position:absolute;inset:-14px ${i === word.length - 1 ? -14 : 0}px -10px ${i === 0 ? -14 : 0}px`;
+      s.append(pad);
+    }
     let lastDing = 0;
     const poke = (e: PointerEvent): void => {
       /* Checked again here, not just at register: a reader who asks for less
@@ -133,7 +208,11 @@ export function register(): void {
         const now = performance.now();
         if (now - lastDing > 80) {
           lastDing = now;
-          ding(i);
+          /* While letters are in the air the mouth is theirs, and a poke
+             joins in instead of cutting them off. While another act has the
+             stage the mouth is that act's: a pointer crossing this word on
+             its way through a judgment cut must not talk over it. */
+          if (!fling?.join(i) && !isOccupied()) ding(i);
         }
       }
     };
@@ -143,6 +222,36 @@ export function register(): void {
        visible kick. */
     s.addEventListener("pointerenter", poke);
     s.addEventListener("pointerdown", poke);
-    h2.append(s);
+    /* After the swing and the note, which are the answer to the hover. */
+    s.addEventListener("pointerenter", () => {
+      if (reduced.matches || saving()) return;
+      setTimeout(() => void fetchFling().then(() => fling?.warm(set)), 60);
+    });
+    s.addEventListener("pointerdown", (e) => {
+      if (reduced.matches || e.button) return;
+      if (fling) return fling.press(set, i, e);
+      /* First touch of the visit: the press outran the module. If the finger
+         is still down when it lands, the letter is in it; if it has been and
+         gone, it was a tap. */
+      const gone = waiting();
+      const up = new AbortController();
+      const on = { signal: up.signal, capture: true };
+      let tap = false;
+      const lift = (): void => {
+        tap = true;
+        up.abort();
+      };
+      addEventListener("pointerup", lift, on);
+      addEventListener("pointercancel", () => up.abort(), on);
+      void fetchFling().then(() => {
+        if (tap && fling) return fling.pop(set, i, gone);
+        if (!up.signal.aborted) fling?.press(set, i, e);
+        up.abort();
+        gone.abort();
+      });
+    });
+    set.spans.push(s);
+    box.append(s);
   }
+  h2.append(box);
 }

@@ -1,0 +1,115 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>film set</title>
+<style>
+  html,
+  body {
+    margin: 0;
+    background: #111;
+    overflow: hidden;
+  }
+  iframe {
+    border: 0;
+    display: block;
+  }
+</style>
+<script src="/__film/takes.js"></script>
+<script>
+  /* One frame, one shot at a time, a fresh page for each. `set.run([...])`
+     returns at once; `set.log` says what has been shot. */
+  /* In a worker, because a hidden tab's own timers can be a minute late. */
+  const bell = new Worker(
+    URL.createObjectURL(
+      new Blob([
+        "onmessage = (e) => setTimeout(() => postMessage(e.data[0]), e.data[1])",
+      ]),
+    ),
+  );
+  let bells = 0;
+  const wait = (ms) =>
+    new Promise((r) => {
+      const n = ++bells;
+      const heard = (e) => {
+        if (e.data !== n) return;
+        bell.removeEventListener("message", heard);
+        r();
+      };
+      bell.addEventListener("message", heard);
+      bell.postMessage([n, ms]);
+    });
+  window.set = {
+    log: [],
+    busy: false,
+    now: "",
+    async one({
+      shot,
+      path = "/",
+      w = 1152,
+      h = 648,
+      dpr = 2,
+      hash = "",
+      as,
+      seed = 7,
+      scout = {},
+    }) {
+      const f = document.createElement("iframe");
+      f.width = w;
+      f.height = h;
+      const q = `film&dpr=${dpr}&date=${window.set.date}&seed=${seed}`;
+      f.src = `${path}?${q}${hash}`;
+      document.body.append(f);
+      await new Promise((r) => (f.onload = r));
+      const win = f.contentWindow;
+      await wait(900);
+      const code = win.document.createElement("script");
+      code.type = "module";
+      code.src = `/__film/take/shots.js?${Date.now()}`;
+      win.document.head.append(code);
+      for (let i = 0; !win.film.shoot; i++) {
+        if (i > 100) throw new Error("the shot list never loaded");
+        await wait(50);
+      }
+      const t = performance.now();
+      await win.film.shoot(shot, { ...scout, as: as ?? shot });
+      while (!win.film.take.done) await wait(100);
+      const { error, frame } = win.film.take;
+      const errors = win.film.errors.slice(0, 2).map((x) => x.slice(0, 200));
+      f.remove();
+      window.set.log.push({
+        shot: as ?? shot,
+        frame,
+        s: +((performance.now() - t) / 1000).toFixed(1),
+        ...(error && { error: error.slice(0, 300) }),
+        ...(errors.length && { errors }),
+      });
+    },
+    /* the 24th of december 2026, a quarter to five in the morning in Chennai */
+    date: 1798067700000,
+    async write() {
+      await fetch("/__film/file?name=log.txt", {
+        method: "POST",
+        body: this.log.map((l) => JSON.stringify(l)).join("\n") + "\n",
+      });
+    },
+    /* Two at once: most of a frame is spent waiting for it to leave. */
+    async run(list, lanes = 2) {
+      this.busy = true;
+      const left = [...list];
+      const lane = async () => {
+        for (let s; (s = left.shift());) {
+          this.now = s.shot;
+          try {
+            await this.one(s);
+          } catch (e) {
+            this.log.push({ shot: s.shot, error: String(e).slice(0, 200) });
+          }
+          await this.write();
+        }
+      };
+      await Promise.all(Array.from({ length: lanes }, lane));
+      this.busy = false;
+      this.log.push({ shot: "that's a wrap" });
+      await this.write();
+    },
+  };
+</script>

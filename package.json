@@ -14,19 +14,20 @@
     "lint:fix": "eslint . --fix",
     "format": "prettier . --write",
     "format:check": "prettier . --check",
-    "verify": "bun run format:check && bun run lint && bun run check && bun run build"
+    "verify": "bun run format:check && bun run lint && bun run check && VERCEL=1 bun run build && bun checks/budget.mjs && bun checks/a11y.mjs && bun checks/machines.mjs"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.3",
     "@vercel/analytics": "^2.0.1",
     "astro": "^7.2.2",
-    "liquid-glass-cursor": "^0.2.0",
     "onandemo": "^0.0.2",
-    "tailwindcss": "^4.3.3"
+    "tailwindcss": "^4.3.3",
+    "three": "0.188.0"
   },
   "devDependencies": {
     "@astrojs/check": "^0.9.10",
     "@types/node": "^26.2.0",
+    "@types/three": "0.188.0",
     "@typescript-eslint/parser": "^8.67.0",
     "eslint": "^10.8.1",
     "eslint-plugin-astro": "^3.1.0",

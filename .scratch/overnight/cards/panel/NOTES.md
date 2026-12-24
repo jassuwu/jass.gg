@@ -1,0 +1,5 @@
+A macro photograph of a monitor showing the real homepage: red, green and blue subpixels at the j, melting to smooth lime by the last s, then the intro running off into bokeh.
+Re-render: open `card.html` on the kit server, wait for the title "ready", then `node .scratch/overnight/cards/kit/develop.mjs .scratch/overnight/cards/shots/panel.png .scratch/overnight/cards/panel/card.jpg 90`. About 5s on a free M4, minutes if other GPU work is running.
+The page is typed into `card.html`, laid out in the site's CSS numbers and checked against the production build (every line lands within 0.1px). If the intro changes, change it there too.
+Tried and dropped: water drops acting as lenses over the pixels (lovely at 2x, read as damage to the letters at chat size), a five-lamp window reflection (looked like a logo), cameras below the word (it ran downhill and the intro outshouted it).
+Weak: subpixels are about 2.5px wide in the 1200px file, so on a 1x screen at 300px they are only texture; the last two letters are flat where they defocus; the left third is quiet.

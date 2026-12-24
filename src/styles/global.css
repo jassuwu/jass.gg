@@ -1,29 +1,43 @@
-@import "tailwindcss";
+/* Tailwind reads class names out of raw text, comments and planning docs
+   included. Left to scan the repo it had shipped `.blur`, `.shadow`, `.ring`,
+   `.filter` and the forty `--tw-*` properties behind them, all of it cut from
+   prose. So it reads `src/` and nothing else, and the words below, which this
+   site writes about but never wears, are off the list. If you ever do want one
+   as a class, delete it here; `checks/budget.mjs` tells you if you forget.
+   quilt's act is quilt's own source and wears nothing, so it isn't read. */
+@layer theme, base, utilities;
+@import "tailwindcss/theme" layer(theme);
+@import "./reset.css" layer(base);
+@import "tailwindcss/utilities" layer(utilities) source("..");
+@source not "../scripts/demos/quilt";
+@source not inline("{blur,shadow,ring,filter,backdrop-filter,transform}");
+@source not inline("{border,outline,container,transition,resize,text-wrap}");
+@source not inline("{collapse,underline,italic,uppercase,lowercase}");
+@source not inline("{shrink,grow,table,contents,antialiased,ordinal}");
+@source not inline("{visible,invisible,absolute,fixed,relative,static}");
+@source not inline("{grid,inline,rounded,font-bold,whitespace-nowrap}");
+@source not inline("{ease-out,ease-in-out}");
+@import "./fonts.css";
 
-/* Astro's font API names each variable after the typeface; these name them
-   after the role. Swapping a typeface is then a one-line change here, and no
+/* `fonts.css` names each variable after the typeface; these name them after
+   the role. Swapping a typeface is then a one-line change here, and no
    markup mentions a font by name.
 
    `inline` resolves the alias at build time — `font-machine` compiles to
    `font-family: var(--font-ioskeley)` and no `--font-*` role variable is
-   emitted to :root. That's what we want: Astro owns the actual font stack, so
-   there's no reason to ship a second indirection to the browser. */
+   emitted to :root. That's what we want: `fonts.css` owns the actual font
+   stack, so there's no reason to ship a second indirection to the browser. */
 @theme inline {
-  /* Two families, and the order is the whole trick. The first one contains a
-     single glyph — Baskervville's ITALIC ampersand, subset to 676 bytes — so
-     every `&` on the site gets the `et` ligature drawn by hand, and every other
-     character in the language falls through to Baskervville proper because the
-     first face has nothing to offer it.
-
-     No markup, no `<em>`, no per-instance decision: it applies to any `&`
-     anyone ever writes, including ones in copy that doesn't exist yet. The cost
-     is one 676-byte request that only fires on a page containing an ampersand.
+  /* The ampersand is Baskervville's ITALIC one, the `et` ligature drawn by
+     hand, sitting in the roman's slot. scripts/fonts.py puts it there when it
+     cuts the file, so any `&` anyone ever writes gets it: no markup, no `<em>`,
+     no per-instance decision. It used to be a one-glyph family of its own, first
+     in this stack; one file does the same job without the second request.
 
      The hazard, stated so nobody trips on it: swap the paper typeface and this
-     face does NOT follow. It is Baskervville's ampersand specifically, and it
-     would sit in the new face looking wrong. Regenerate it (see
-     `.scratch/site-rewrite/tools/`) or drop it. */
-  --font-paper: var(--font-ampersand), var(--font-baskervville);
+     glyph does NOT follow. It is Baskervville's ampersand specifically, and the
+     graft in the script goes with the face. */
+  --font-paper: var(--font-baskervville);
   --font-machine: var(--font-ioskeley);
   --font-hand: var(--font-excalifont);
 }
@@ -31,7 +45,7 @@
 /* The three roles (ticket 03):
 
    paper    — Baskervville. Body, prose, headings. The default.
-              No bold: the family ships one weight (see astro.config.mjs).
+              No bold: the family ships one weight (see src/fonts/LICENSES.md).
               Emphasis is italic, or it moves to the machine role.
    machine  — IoskeleyMono. Section labels, the socials row, the stamp:
               anything factual. The only role with a real bold.
@@ -156,7 +170,10 @@
      The cost, stated plainly: at rest a link is not visually distinguishable
      from ordinary text, which fails WCAG 1.4.1 for anyone who does not hover.
      Accepted deliberately here, on a personal site whose structure makes the
-     links obvious. It would not be acceptable in prose. */
+     links obvious. It would not be acceptable in prose.
+
+     Accepted for the default only. A reader whose system asks for more
+     contrast gets the stroke at rest; see MORE CONTRAST below. */
   a {
     color: inherit;
     text-decoration: none;
@@ -231,9 +248,14 @@
      off the letterforms; on the socials row, where the links are padded to be
      thumb-sized, it lands on the tap target and quietly shows how big it is.
 
-     Author colours are overridden in forced-colors mode, so this becomes the
-     system focus colour there on its own. Nothing to add for that. */
-  a:focus-visible {
+     The same ring goes on anything else that takes focus: an act-bearing
+     description and the 404's monitor are buttons to a keyboard, and "where am
+     I" has one answer on this site. In forced-colors mode the author's colour
+     is thrown away, and what replaces it is the text's own colour, so the
+     system's highlight is asked for by name further down. */
+  a:focus-visible,
+  [role="button"]:focus-visible,
+  button:focus-visible {
     outline: 2px solid var(--color-accent);
     outline-offset: 3px;
   }
@@ -284,55 +306,103 @@ li[data-acts] > a + span {
   }
 }
 
-/* PRINT. Someone will hit Cmd+P on a page that sits one link away from a
-   résumé, and paper is the one medium where this site's central decision stops
-   working: links carry no decoration at rest and nothing can be hovered, so
-   every link on the sheet is just a word. Printing the href after the text is
-   the only way the page survives leaving the screen.
+/* Focus lifts it too. The ring says where, the lift says it is awake. */
+li[data-acts] > a + span:focus-visible {
+  color: var(--color-foreground);
+}
 
-   Unlayered and last on purpose. Everything above is inside `@layer base`, so
-   these win without a single `!important`.
+/* THE NAME GETS THE SAME THUMB. An entry's link was a 23.5px target, half a
+   pixel under the 24 that WCAG 2.5.8 asks for, and the handle beside it was
+   already 31.5. Same trick, same reason nothing moves. The row pitch is 33px,
+   so neighbouring targets still do not touch. */
+li[data-entry] > a {
+  padding-block: 0.25rem;
+}
 
-   One line handles the palette. `light-dark()` resolves against `color-scheme`,
-   so forcing it to light here converts every themed token at once and a reader
-   printing at night doesn't get a black page or, worse, white text on nothing.
-   The two unthemed colours need no thought: both belong to marks — hover,
-   focus, selection — and none of those exist on paper. */
-@media print {
+/* When a name leaves no room for its first word, the line breaks here: after
+   the margin rather than before it, so the wrapped text starts flush left. */
+li[data-entry] > a + span::before {
+  content: "\200b";
+  content: "\200b" / "";
+}
+
+/* The keyboard gives the padding back. A ring follows the padded box, and a
+   description wraps on a phone: with the padding on, the second line's ring
+   ran straight through the name on the first. Without it the ring passes in
+   the gap between the lines. Inline padding, so again nothing moves. */
+li[data-entry] > a:focus-visible,
+li[data-acts] > a + span:focus-visible {
+  padding-block: 0;
+}
+li[data-acts] > a + span:focus-visible {
+  outline-offset: 2px;
+}
+
+/* MORE CONTRAST, for readers whose system asks for it. Two things change and
+   the layout is not one of them.
+
+   The colours move apart. Every pair clears 7:1 here, which is the AAA line,
+   where the resting page only promises AA. These are the tokens' second and
+   last declaration site.
+
+   Links stop looking like text. The recorded 1.4.1 failure is a decision about
+   the default page, and somebody who has asked their machine for contrast is
+   not on the default page. They get the stroke the site already draws on
+   hover, already drawn, in the text's colour because lime is 1.16:1 on white.
+   Hover and focus make it heavier. A handle gets dots instead of a line, so
+   "goes somewhere" and "does something here" are told apart without colour. */
+@media (prefers-contrast: more) {
   :root {
-    color-scheme: light;
+    --color-foreground: light-dark(oklch(0 0 0), oklch(1 0 0));
+    --color-muted-foreground: light-dark(oklch(0.36 0 0), oklch(0.87 0 0));
+    --color-accent: light-dark(
+      oklch(0.4 0.115 124.39),
+      oklch(0.9392 0.1588 124.39)
+    );
+    --color-accent-quiet: light-dark(
+      oklch(0.4 0.07 124.39),
+      oklch(0.87 0.09 124.39)
+    );
   }
 
-  /* `mailto:` is in here rather than stripped down to the address, because the
-     scheme is one word everybody can read past and the alternative is hardcoding
-     jass's address into a stylesheet. Leaving it out would print the word
-     "email" with no email next to it, which is the one omission on paper that
-     actually costs something. */
-  a[href^="http"]::after,
-  a[href^="mailto:"]::after {
-    content: " (" attr(href) ")";
+  a {
+    background-image: linear-gradient(currentColor, currentColor);
+    background-size: 100% 1px;
   }
 
-  /* Site-relative hrefs get the host put back, because "(/resume.pdf)" on a
-     sheet of paper is not something anyone can type into anything. */
-  a[href^="/"]::after {
-    content: " (jass.gg" attr(href) ")";
+  a:hover,
+  a:focus-visible {
+    background-size: 100% 3px;
   }
 
-  /* An href is a fact, so it prints in the machine role. `@apply` rather than
-     `var(--font-machine)`: the role aliases are declared `@theme inline` and so
-     never reach the browser as variables, and naming `--font-ioskeley` here
-     would be the one place in the CSS that says a typeface out loud. */
-  a::after {
-    @apply font-machine;
-    font-size: 0.8em;
-    color: var(--color-muted-foreground);
-    overflow-wrap: anywhere;
+  a:focus-visible,
+  [role="button"]:focus-visible,
+  button:focus-visible {
+    outline-width: 3px;
   }
 
-  /* Sections are 5 or 6 entries. They fit, so let them fall whole rather than
-     splitting a heading off from the one thing under it. */
-  section {
-    break-inside: avoid;
+  li[data-acts] > a + span {
+    text-decoration: underline dotted 1px;
+    text-underline-offset: 0.2em;
+  }
+}
+
+/* A forced palette throws gradients away, and the stroke is a gradient. So the
+   same two marks are spelled as text decoration here, which it keeps. */
+@media (forced-colors: active) {
+  a {
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+  }
+
+  li[data-acts] > a + span {
+    text-decoration: underline dotted;
+    text-underline-offset: 0.2em;
+  }
+
+  a:focus-visible,
+  [role="button"]:focus-visible,
+  button:focus-visible {
+    outline-color: Highlight;
   }
 }

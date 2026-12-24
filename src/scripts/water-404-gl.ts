@@ -63,10 +63,17 @@
  * build (water-404-sim.ts). Context lost → torn down, dry page. Reduced
  * motion flipping on → drained, the water was never there.
  */
+import { carded, linked } from "./gl-rig";
+import { letGo } from "./let-go";
+import { onSensors } from "./water-404-sensors";
+import { createWatch } from "./water-404-watch";
 
 /* ---- scenario constants ---- */
 
 const STEP = 1 / 60;
+/** This water never quite stops rising. Left alone for this long it does,
+ * seconds. */
+const BORED = 180;
 /** Rise clock: level = max · (1 − e^(−t/TAU)). TAU dropped from 90 to 55 —
  * playable water inside ~15 seconds, still asymptotic, still never drowns
  * the page. */
@@ -144,7 +151,6 @@ function sh(
   if (!s) return null;
   gl.shaderSource(s, src);
   gl.compileShader(s);
-  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) return null;
   return s;
 }
 
@@ -161,7 +167,6 @@ function prog(
   gl.attachShader(p, v);
   gl.attachShader(p, f);
   gl.linkProgram(p);
-  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) return null;
   return p;
 }
 
@@ -449,8 +454,9 @@ let started = false;
 
 /** Boots the GL water. Returns false when this machine can't carry it —
  * the caller then falls back to the 2D build. */
-export function start(): boolean {
+export async function start(): Promise<boolean> {
   if (started) return true;
+  started = true;
 
   /* The crier, exactly as before: found in the live text via Range. */
   let crier: Text | null = null;
@@ -471,7 +477,7 @@ export function start(): boolean {
   canvas.style.cssText =
     "position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:30";
   canvas.setAttribute("aria-hidden", "true");
-  const gl = canvas.getContext("webgl2", {
+  const gl = carded(canvas, {
     alpha: true,
     antialias: false,
     depth: false,
@@ -479,15 +485,27 @@ export function start(): boolean {
     premultipliedAlpha: true,
     powerPreference: "low-power",
   });
-  if (!gl) return false;
+  if (!gl) {
+    started = false;
+    return false;
+  }
+  /* The card gets its context back, whether or not there was any water. */
+  const giveUp = (): false => {
+    started = false;
+    canvas.remove();
+    letGo(gl);
+    return false;
+  };
   /* Float render targets are the whole build; without them, fall back. */
-  if (!gl.getExtension("EXT_color_buffer_float")) return false;
+  if (!gl.getExtension("EXT_color_buffer_float")) return giveUp();
 
   /* The replica canvas that the shader refracts. */
   const rep = document.createElement("canvas");
   const repCtx = rep.getContext("2d");
-  if (!repCtx) return false;
+  if (!repCtx) return giveUp();
 
+  /* Before anything links, or asking how it went stops the page. */
+  gl.getExtension("KHR_parallel_shader_compile");
   const pDrop = prog(gl, QUAD_VS, DROP_FS);
   const pUpdate = prog(gl, QUAD_VS, UPDATE_FS);
   const pNormal = prog(gl, QUAD_VS, NORMAL_FS);
@@ -495,8 +513,11 @@ export function start(): boolean {
   const pComposite = prog(gl, QUAD_VS, COMPOSITE_FS);
   const pPoint = prog(gl, POINT_VS, POINT_FS);
   if (!pDrop || !pUpdate || !pNormal || !pCaustic || !pComposite || !pPoint)
-    return false;
-  started = true;
+    return giveUp();
+  const all = [pDrop, pUpdate, pNormal, pCaustic, pComposite, pPoint];
+  while (!linked(gl, all)) await new Promise((r) => setTimeout(r, 12));
+  if (!all.every((p) => gl.getProgramParameter(p, gl.LINK_STATUS)))
+    return giveUp();
   document.body.appendChild(canvas);
 
   const loc = (p: WebGLProgram, name: string): WebGLUniformLocation | null =>
@@ -605,11 +626,8 @@ export function start(): boolean {
   gl.bindFramebuffer(gl.FRAMEBUFFER, fieldA.fbo);
   gl.clearColor(0, 0, 0, 0);
   gl.clear(gl.COLOR_BUFFER_BIT);
-  if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
-    canvas.remove();
-    started = false;
-    return false;
-  }
+  if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE)
+    return giveUp();
 
   const pageTex = gl.createTexture();
   gl.bindTexture(gl.TEXTURE_2D, pageTex);
@@ -664,6 +682,8 @@ export function start(): boolean {
   /* ---- the replica: the page, redrawn so the shader can bend it ---- */
 
   const monitor = document.querySelector<HTMLVideoElement>("main video");
+  /* what floats is the button round it, so its ring and hit area float too */
+  const raft: HTMLElement | null = monitor?.closest("button") ?? monitor;
   let runs: Run[] = [];
   const buildRuns = (): void => {
     runs = [];
@@ -878,7 +898,7 @@ export function start(): boolean {
 
   let lift = 0;
   const buoy = (): void => {
-    if (!monitor || level < 4) return;
+    if (!monitor || !raft || level < 4) return;
     const r = monitor.getBoundingClientRect();
     const baseBottom = r.bottom + lift; /* undo our own transform */
     const yLine = yLineAt(r.left + r.width / 2);
@@ -886,7 +906,7 @@ export function start(): boolean {
     const target = Math.max(0, baseBottom - (yLine + draft));
     lift += (target - lift) * Math.min(1, 2.5 * STEP * 3);
     if (lift < 0.2 && target === 0) {
-      if (monitor.style.transform) monitor.style.transform = "";
+      if (raft.style.transform) raft.style.transform = "";
       return;
     }
     /* ride the real surface: height and slope from the readback row, plus
@@ -902,7 +922,7 @@ export function start(): boolean {
           (Math.atan(slope) * 180) / Math.PI,
       ),
     );
-    monitor.style.transform = `translateY(${(-(lift + bob)).toFixed(2)}px) rotate(${rot.toFixed(2)}deg)`;
+    raft.style.transform = `translateY(${(-(lift + bob)).toFixed(2)}px) rotate(${rot.toFixed(2)}deg)`;
   };
 
   /* ---- the pointer: a hand in the tank, anywhere in the tank ---- */
@@ -1034,44 +1054,13 @@ export function start(): boolean {
     slopeTarget = -Math.tanh((tilt * Math.PI) / 180) * 0.52;
   };
 
-  let motionOn = false;
-  const attachMotion = (): void => {
-    if (motionOn) return;
-    motionOn = true;
-    addEventListener("devicemotion", onMotion, { passive: true });
-    addEventListener("deviceorientation", onOrient, { passive: true });
-  };
-  interface Askable {
-    requestPermission?: () => Promise<string>;
-  }
-  const askMotion = (): void => {
-    removeEventListener("pointerdown", askMotion);
-    const asks: Promise<string>[] = [];
-    const dme =
-      typeof DeviceMotionEvent !== "undefined"
-        ? (DeviceMotionEvent as unknown as Askable)
-        : undefined;
-    const doe =
-      typeof DeviceOrientationEvent !== "undefined"
-        ? (DeviceOrientationEvent as unknown as Askable)
-        : undefined;
-    if (dme?.requestPermission)
-      asks.push(dme.requestPermission().catch(() => "denied"));
-    if (doe?.requestPermission)
-      asks.push(doe.requestPermission().catch(() => "denied"));
-    void Promise.all(asks).then((rs) => {
-      if (rs.some((r) => r === "granted")) attachMotion();
-    });
-  };
-  const coarse = matchMedia("(pointer: coarse)").matches;
-  const needsAsk =
-    typeof DeviceMotionEvent !== "undefined" &&
-    typeof (DeviceMotionEvent as unknown as Askable).requestPermission ===
-      "function";
-  if (coarse) {
-    if (needsAsk) addEventListener("pointerdown", askMotion);
-    else attachMotion();
-  }
+  const stopAsking = onSensors(
+    () => true,
+    () => {
+      addEventListener("devicemotion", onMotion, { passive: true });
+      addEventListener("deviceorientation", onOrient, { passive: true });
+    },
+  );
 
   /* ---- GL frame ---- */
 
@@ -1253,6 +1242,7 @@ export function start(): boolean {
 
   const frame = (now: number): void => {
     raf = requestAnimationFrame(frame);
+    watch.rest(BORED);
     frameNo++;
     const raw = (now - last) / 1000;
     last = now;
@@ -1294,16 +1284,16 @@ export function start(): boolean {
     }
   };
 
-  const onVis = (): void => {
-    if (document.hidden) {
-      cancelAnimationFrame(raf);
-      raf = 0;
-    } else if (!raf) {
-      last = performance.now();
-      raf = requestAnimationFrame(frame);
-    }
+  const play = (): void => {
+    if (raf) return;
+    last = performance.now();
+    raf = requestAnimationFrame(frame);
   };
-  document.addEventListener("visibilitychange", onVis);
+  const pause = (): void => {
+    cancelAnimationFrame(raf);
+    raf = 0;
+  };
+  const watch = createWatch(play, pause);
 
   /* Resize: the field is resolution-fixed and normalized, so nothing is
    * rebuilt and the flood survives — canvas, replica and text runs update.
@@ -1320,18 +1310,26 @@ export function start(): boolean {
   const teardown = (): void => {
     cancelAnimationFrame(raf);
     window.clearTimeout(resizeTimer);
-    document.removeEventListener("visibilitychange", onVis);
+    watch.destroy();
     removeEventListener("resize", onResize);
     removeEventListener("pointermove", onMove);
     removeEventListener("pointerdown", onDown);
-    removeEventListener("pointerdown", askMotion);
+    stopAsking();
     removeEventListener("devicemotion", onMotion);
     removeEventListener("deviceorientation", onOrient);
     scheme.removeEventListener("change", readTheme);
     reduced.removeEventListener("change", drain);
-    if (monitor) monitor.style.transform = "";
-    canvas.remove();
+    removeEventListener("keydown", onKey);
+    canvas.removeEventListener("webglcontextlost", teardown);
+    if (raft) raft.style.transform = "";
+    giveUp();
   };
+
+  /* The way to stop it (WCAG 2.2.2): Escape, and the page is dry. */
+  const onKey = (e: KeyboardEvent): void => {
+    if (e.key === "Escape") teardown();
+  };
+  addEventListener("keydown", onKey);
 
   /* Context lost mid-flood: the page is simply dry again, which is just
    * the 404. No restore dance for a decoration. */
@@ -1343,7 +1341,6 @@ export function start(): boolean {
   };
   reduced.addEventListener("change", drain);
 
-  last = performance.now();
-  raf = requestAnimationFrame(frame);
+  play();
   return true;
 }
