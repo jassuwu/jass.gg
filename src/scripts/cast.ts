@@ -22,8 +22,10 @@ import { register as closerSweep } from "@/scripts/demos/closer-sweep";
 import { register as corners } from "@/scripts/demos/corners";
 import { register as curtainCall } from "@/scripts/demos/curtain-call";
 import { register as drop } from "@/scripts/demos/drop";
-import { register as incomerankAscent } from "@/scripts/demos/incomerank-ascent";
+import { register as haboku } from "@/scripts/demos/haboku";
+import { register as incomerank } from "@/scripts/demos/incomerank";
 import { register as liquidGlass } from "@/scripts/demos/liquid-glass";
+import { register as misclick } from "@/scripts/demos/misclick";
 import { register as mojifyTextVideo } from "@/scripts/demos/mojify-text-video";
 import { register as musicToMyAi } from "@/scripts/demos/music-to-my-ai";
 import { register as onandemoCat } from "@/scripts/demos/onandemo-cat";
@@ -44,8 +46,10 @@ const CAST = [
   corners,
   curtainCall,
   drop,
-  incomerankAscent,
+  haboku,
+  incomerank,
   liquidGlass,
+  misclick,
   mojifyTextVideo,
   musicToMyAi,
   onandemoCat,

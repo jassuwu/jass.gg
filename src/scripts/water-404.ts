@@ -56,12 +56,22 @@ export function register(): void {
   if (!asked && connection?.saveData) return;
   const fuse = asked ? 300 : FUSE_MS;
 
+  /* The question an iPhone wants answered can only be asked by a tap, and
+     the first one may come before the water does. So this small piece is
+     fetched next to it, and doesn't wait for it. */
+  const phone = () => import("./water-404-sensors");
+
   const old = async (): Promise<void> => {
     if (reduced.matches) return;
     const drawn = await import("./water-404-gl")
       .then((m) => m.start())
       .catch(() => false);
-    if (!drawn) await import("./water-404-sim").then((m) => m.start());
+    if (drawn) return;
+    /* this one feels no phone, so nobody is asked for theirs */
+    void phone()
+      .then((m) => m.closePhone())
+      .catch(() => {});
+    await import("./water-404-sim").then((m) => m.start());
   };
 
   const flood = async (): Promise<boolean> => {
@@ -84,6 +94,10 @@ export function register(): void {
   void wait(Math.max(0, fuse - EARLY_MS))
     .then(async () => {
       if (reduced.matches) return;
+      const lit = performance.now() + Math.min(fuse, EARLY_MS);
+      void phone()
+        .then((m) => m.openPhone(lit - performance.now()))
+        .catch(() => {});
       /* A failed chunk load is a dry 404, which is just the 404. */
       if (!(await flood().catch(() => false))) await old();
     })

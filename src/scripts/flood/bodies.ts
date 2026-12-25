@@ -233,6 +233,8 @@ export function createBodies(): Bodies {
   const spaced = "letterSpacing" in ink;
   const root = document.documentElement;
   const rootStyle = root.getAttribute("style");
+  const { body } = document;
+  const bodyStyle = body.getAttribute("style");
 
   const pieces: Piece[] = [];
   const list: Piece[] = [];
@@ -398,7 +400,13 @@ export function createBodies(): Bodies {
   const pin = (): void => {
     /* a turning corner may cross the window's edge; that must not grow a
      * scrollbar on a page that has none, nor take away one it needs */
-    if (root.scrollWidth <= innerWidth) root.style.overflowX = "clip";
+    if (root.scrollWidth <= innerWidth) {
+      root.style.overflowX = "clip";
+      /* On a phone the root's own clip is not enough: what sticks out still
+       * counts as the page's width. Turned upright again it would zoom out to
+       * show the links where they lay in the wider window, and stay there. */
+      body.style.overflowX = "clip";
+    }
     if (root.scrollHeight <= innerHeight) root.style.overflowY = "clip";
   };
 
@@ -460,8 +468,13 @@ export function createBodies(): Bodies {
       if (p.kind === "monitor") handle(p.el);
     }
     if (p.el && p.kind === "digit") p.el.style.willChange = "";
-    if (pieces.every((q) => q.state === "fixed")) restore(root, rootStyle);
+    if (pieces.every((q) => q.state === "fixed")) unpin();
     relist();
+  };
+
+  const unpin = (): void => {
+    restore(root, rootStyle);
+    restore(body, bodyStyle);
   };
 
   const restore = (el: Element, style: string | null): void => {
@@ -490,7 +503,7 @@ export function createBodies(): Bodies {
     for (const p of pieces)
       if (p.el && (p.kind === "link" || p.kind === "monitor"))
         p.el.style.transform = "none";
-    root.style.overflowX = root.style.overflowY = "";
+    root.style.overflowX = root.style.overflowY = body.style.overflowX = "";
     if (pieces.some((p) => p.state !== "fixed")) pin();
     for (const p of pieces) {
       const was = p.spot;
@@ -1653,7 +1666,7 @@ export function createBodies(): Bodies {
         if (p.el && (p.kind === "link" || p.kind === "monitor"))
           restore(p.el, p.style);
       page.destroy();
-      restore(root, rootStyle);
+      unpin();
     },
   };
 }

@@ -4,12 +4,14 @@
    prose. So it reads `src/` and nothing else, and the words below, which this
    site writes about but never wears, are off the list. If you ever do want one
    as a class, delete it here; `checks/budget.mjs` tells you if you forget.
-   quilt's act is quilt's own source and wears nothing, so it isn't read. */
+   quilt's act is quilt's own source and wears nothing, so it isn't read, and
+   neither is haboku's. */
 @layer theme, base, utilities;
 @import "tailwindcss/theme" layer(theme);
 @import "./reset.css" layer(base);
 @import "tailwindcss/utilities" layer(utilities) source("..");
 @source not "../scripts/demos/quilt";
+@source not "../scripts/demos/haboku";
 @source not inline("{blur,shadow,ring,filter,backdrop-filter,transform}");
 @source not inline("{border,outline,container,transition,resize,text-wrap}");
 @source not inline("{collapse,underline,italic,uppercase,lowercase}");

@@ -4,36 +4,54 @@
  * 22). On a desk the tank is in the window instead, so dragging the window
  * around sloshes it.
  *
- * iOS hands out its sensors only from a tap, so the first tap on the water
- * asks once. Denied means the pointer toy it already was.
+ * How a phone is read, and when an iPhone is asked, is in
+ * `water-404-sensors.ts`. Denied means the pointer toy it already was.
  */
-import { onSensors } from "../water-404-sensors";
+import { closePhone, openPhone, readPhone } from "../water-404-sensors";
+import { surfaceAt, type FluidView, type Stir } from "./types";
+
+/** The tank as it stands. */
+export interface Tank {
+  w: number;
+  h: number;
+  view: FluidView;
+  /** Where a hard shake reaches into the water. */
+  stirs: Stir[];
+}
 
 export interface Sway {
   /** Gravity as the water feels it, px/s². */
   readonly gx: number;
   readonly gy: number;
-  step(dt: number): void;
+  step(dt: number, tank: Tank): void;
   destroy(): void;
 }
 
-/** Gravity never leans further than this, so a phone held flat or upside down
- * sloshes hard and still keeps its water. */
-const LEAN = 1.05;
 /** px/s² of slosh per m/s² of shake. */
 const SHAKE = 170;
+/* A hand shakes four times a second, and a tank this size is too slow to
+   follow. So a hard one also throws the water, once: all of it sideways, and
+   the top of it up, in lumps, because the floor doesn't let go of the rest. */
+/** How long that takes, s. */
+const THROW = 0.1;
+/** How fast it leaves, px/s: to the side, and up. */
+const ASIDE = 800;
+const UP = 1400;
+/** How much of a throw to the side goes up the wall. */
+const CROWN = 0.35;
+const LUMPS = 3;
 
-/** `wet` says whether a tap at (x, y) landed on the water. */
-export function createSway(
-  g: number,
-  wet: (x: number, y: number) => boolean,
-): Sway {
-  let lean = 0;
-  let want = 0;
-  let sx = 0;
-  let sy = 0;
+const cap = (v: number, m: number): number => Math.max(-m, Math.min(m, v));
+
+export function createSway(g: number): Sway {
+  const phone = readPhone();
   let gx = 0;
   let gy = g;
+
+  let thrown = 0;
+  let side = 0;
+  let up = 0;
+  let lumps: number[] = [];
 
   /* the window's place on the desktop, followed by a spring: its acceleration
      is what the water feels, and the spring hides the steps the OS reports */
@@ -42,37 +60,7 @@ export function createSway(
   let wvx = 0;
   let wvy = 0;
 
-  const onMotion = (e: DeviceMotionEvent): void => {
-    const a = e.acceleration;
-    if (!a || a.x == null || a.y == null) return;
-    const turn = ((screen.orientation?.angle ?? 0) * Math.PI) / 180;
-    const c = Math.cos(turn);
-    const s = Math.sin(turn);
-    const dead = (v: number): number =>
-      Math.abs(v) < 1.2 ? 0 : v - Math.sign(v) * 1.2;
-    const ax = dead(a.x);
-    const ay = dead(a.y);
-    sx = -(ax * c + ay * s) * SHAKE;
-    sy = (ay * c - ax * s) * SHAKE;
-  };
-  const onTurn = (e: DeviceOrientationEvent): void => {
-    if (e.gamma == null || e.beta == null) return;
-    const b = (e.beta * Math.PI) / 180;
-    const c = (e.gamma * Math.PI) / 180;
-    /* gravity in the plane of the glass, device axes, y down */
-    const dx = Math.sin(c) * Math.cos(b);
-    const dy = Math.sin(b);
-    const turn = ((screen.orientation?.angle ?? 0) * Math.PI) / 180;
-    const rx = dx * Math.cos(turn) + dy * Math.sin(turn);
-    const ry = dy * Math.cos(turn) - dx * Math.sin(turn);
-    /* flat on a table there is no down in the glass: keep a floor under it */
-    want = Math.max(-LEAN, Math.min(LEAN, Math.atan2(rx, Math.max(0.3, ry))));
-  };
-
-  const stopAsking = onSensors(wet, () => {
-    addEventListener("devicemotion", onMotion, { passive: true });
-    addEventListener("deviceorientation", onTurn, { passive: true });
-  });
+  openPhone();
 
   return {
     get gx() {
@@ -81,12 +69,42 @@ export function createSway(
     get gy() {
       return gy;
     },
-    step(dt) {
+    step(dt, { w, h, view, stirs }) {
       if (dt <= 0) return;
-      lean += (want - lean) * (1 - Math.exp(-14 * dt));
-      const k = Math.exp(-7 * dt);
-      sx *= k;
-      sy *= k;
+      phone.step(dt);
+      if (phone.jolt) {
+        /* one towards the reader and back goes nowhere on the glass */
+        const size = Math.hypot(phone.ax, phone.ay, 4);
+        thrown = THROW;
+        /* A phone on its side is a wide tank, and a wide tank sloshes by itself.
+           Thrown as hard as an upright one it flashed three times a second. */
+        side = (phone.ax / size) * phone.jolt * Math.min(1, h / w);
+        up = Math.max(0, -phone.ay / size) * phone.jolt;
+        lumps = Array.from(
+          { length: LUMPS },
+          (_, i) => ((i + 0.2 + Math.random() * 0.6) / LUMPS) * w,
+        );
+      }
+      const throwing = thrown > 0;
+      thrown -= dt;
+      const r = 0.17 * w;
+      for (const x of throwing ? lumps : []) {
+        const y = surfaceAt(view, x, h);
+        if (h - y < 40) continue;
+        stirs.push({
+          x0: x,
+          y0: y + r * 0.3,
+          x1: x,
+          y1: y + r * 0.3,
+          r,
+          vx: side * ASIDE,
+          vy: -up * UP - Math.abs(side) * ASIDE * CROWN,
+          /* a slap as light as this moves nothing; it tells the engine that
+             the light on the water has to calm down */
+          push: 1,
+        });
+      }
+
       const W = 16;
       const ax = W * W * (screenX - wx) - 2 * W * wvx;
       const ay = W * W * (screenY - wy) - 2 * W * wvy;
@@ -94,15 +112,12 @@ export function createSway(
       wvy += ay * dt;
       wx += wvx * dt;
       wy += wvy * dt;
-      const cap = (v: number, m: number): number =>
-        Math.max(-m, Math.min(m, v));
-      gx = g * Math.sin(lean) + cap(sx - ax * 0.7, g * 1.6);
-      gy = g * Math.cos(lean) + cap(sy - ay * 0.7, g * 1.3);
+      gx =
+        g * Math.sin(phone.lean) +
+        cap(phone.ax * SHAKE - ax * 0.7, g * 1.6) +
+        (throwing ? (side * ASIDE) / THROW : 0);
+      gy = g * Math.cos(phone.lean) + cap(phone.ay * SHAKE - ay * 0.7, g * 1.3);
     },
-    destroy() {
-      stopAsking();
-      removeEventListener("devicemotion", onMotion);
-      removeEventListener("deviceorientation", onTurn);
-    },
+    destroy: closePhone,
   };
 }

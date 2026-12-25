@@ -1,0 +1,6 @@
+The letters in haboku are cut down from its own public/fonts to what's used here:
+
+radley.woff2       Radley, Copyright 2011 The Radley Project Authors (https://github.com/googlefonts/RadleyFont)
+yuji-syuku.woff2   Yuji Syuku, Copyright 2021 The Yuji Project Authors (https://github.com/Kinutafontfactory/Yuji)
+
+Both are under the SIL Open Font License, Version 1.1: https://openfontlicense.org

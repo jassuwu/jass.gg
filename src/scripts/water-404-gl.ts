@@ -25,7 +25,8 @@
  *     against the screen, surging at the rising edge; shake it and the
  *     accelerometer churns the whole field. iOS asks permission on the
  *     first tap (a sensor gated behind a gesture is Apple's rule, not
- *     ours); denied just means the toy stays a pointer toy.
+ *     ours); denied just means the toy stays a pointer toy. All of that is
+ *     in water-404-sensors.ts.
  *
  * The physics and the caustics are still vendored from Evan Wallace's
  * WebGL Water (https://madebyevan.com/webgl-water/):
@@ -65,7 +66,7 @@
  */
 import { carded, linked } from "./gl-rig";
 import { letGo } from "./let-go";
-import { onSensors } from "./water-404-sensors";
+import { closePhone, openPhone, readPhone } from "./water-404-sensors";
 import { createWatch } from "./water-404-watch";
 
 /* ---- scenario constants ---- */
@@ -987,25 +988,24 @@ export async function start(): Promise<boolean> {
   /* ---- the gyro: the tank is IN the phone (jass's idea, aug 22) ----
    *
    * Tilt: the water stays level with the earth, so the waterline tilts
-   * against the screen — slopeTarget from the orientation sensor, remapped
-   * through screen.orientation so landscape works, tanh-capped so a phone
-   * on its side doesn't empty the tank. The spring toward it lives in the
-   * frame loop, and the CHANGE in slope injects surge splats at the edges,
-   * which is what sloshing is.
+   * against the screen, tanh-capped so a phone on its side doesn't empty the
+   * tank. The spring toward it lives in the frame loop, and the CHANGE in
+   * slope injects surge splats at the edges, which is what sloshing is. A
+   * shake leans it too: the water is thrown the other way from the phone. But
+   * a hand shakes four times a second, and a waterline that kept up would
+   * wave the bright monitor about as often. So it follows the slow part only,
+   * and a hard shake once each time it throws water.
    *
-   * Shake: linear acceleration spikes churn the whole field and throw
-   * spray. Cooldown so a vigorous shake reads as waves, not white noise.
+   * A hard shake churns the whole field and throws spray, twice a second at
+   * the most, so it reads as waves and never as a strobe.
    *
-   * iOS gates both sensors behind a permission that can only be requested
-   * from a user gesture, so the first tap asks once; denied means denied
-   * forever, silently — the water is still a toy without it. Only wired on
-   * coarse-pointer devices; a desk-bound laptop has no business sloshing. */
+   * How a phone is read, and when an iPhone is asked, is in
+   * water-404-sensors.ts. */
 
-  let churnAt = 0;
+  const phone = readPhone();
+  openPhone();
   const churn = (k: number): void => {
-    const now = performance.now();
-    if (now - churnAt < 150 || level < 8) return;
-    churnAt = now;
+    if (level < 8) return;
     const n = 2 + ((Math.random() * 3) | 0);
     for (let i = 0; i < n; i++)
       queueSplat(
@@ -1019,48 +1019,23 @@ export async function start(): Promise<boolean> {
       spray.push({
         x: sx,
         y: surfaceAt(sx),
-        vx: (Math.random() - 0.5) * 340,
+        vx: (Math.random() - 0.5) * 340 + phone.ax * 6,
         vy: -(120 + Math.random() * 300),
         life: 0.45 + Math.random() * 0.3,
       });
     }
   };
-
-  const onMotion = (e: DeviceMotionEvent): void => {
-    const a = e.acceleration;
-    if (a && a.x != null) {
-      const m = Math.hypot(a.x ?? 0, a.y ?? 0, a.z ?? 0);
-      if (m > 14) churn(Math.min(1, (m - 14) / 18));
-      return;
+  let shove = 0;
+  const sway = (dt: number): void => {
+    phone.step(dt);
+    const side = Math.max(-0.5, Math.min(0.5, phone.ax * 0.03));
+    shove += (side - shove) * Math.min(1, 4 * dt);
+    if (phone.jolt) {
+      shove = side;
+      churn(phone.jolt);
     }
-    /* no linear channel: fall back to |gravity+motion| leaving ~9.8 */
-    const g = e.accelerationIncludingGravity;
-    if (g && g.x != null) {
-      const m = Math.hypot(g.x ?? 0, g.y ?? 0, g.z ?? 0);
-      if (Math.abs(m - 9.81) > 8)
-        churn(Math.min(1, (Math.abs(m - 9.81) - 8) / 14));
-    }
+    slopeTarget = -Math.tanh(phone.lean + shove) * 0.52;
   };
-
-  const onOrient = (e: DeviceOrientationEvent): void => {
-    if (e.gamma == null || e.beta == null) return;
-    const ang = screen.orientation ? screen.orientation.angle : 0;
-    let tilt = e.gamma;
-    if (ang === 90) tilt = e.beta;
-    else if (ang === 180) tilt = -e.gamma;
-    else if (ang === 270) tilt = -e.beta;
-    /* screen slope of a world-level surface; tanh caps it near ±27° so
-     * extreme tilt sloshes hard instead of leaving the page */
-    slopeTarget = -Math.tanh((tilt * Math.PI) / 180) * 0.52;
-  };
-
-  const stopAsking = onSensors(
-    () => true,
-    () => {
-      addEventListener("devicemotion", onMotion, { passive: true });
-      addEventListener("deviceorientation", onOrient, { passive: true });
-    },
-  );
 
   /* ---- GL frame ---- */
 
@@ -1258,6 +1233,7 @@ export async function start(): Promise<boolean> {
     /* the tilt spring; its motion IS the slosh. When the line swings, the
      * rising edge surges and the falling edge dips — a wave is born at
      * each wall and rolls across, which is what a carried tank does. */
+    sway(raw);
     const s0 = slope;
     slope += (slopeTarget - slope) * Math.min(1, 6 * raw);
     sloshAcc += slope - s0;
@@ -1314,9 +1290,7 @@ export async function start(): Promise<boolean> {
     removeEventListener("resize", onResize);
     removeEventListener("pointermove", onMove);
     removeEventListener("pointerdown", onDown);
-    stopAsking();
-    removeEventListener("devicemotion", onMotion);
-    removeEventListener("deviceorientation", onOrient);
+    closePhone();
     scheme.removeEventListener("change", readTheme);
     reduced.removeEventListener("change", drain);
     removeEventListener("keydown", onKey);

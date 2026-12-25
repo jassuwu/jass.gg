@@ -50,10 +50,34 @@ Taken from the Latin subset shipped in excalidraw/excalidraw.
 
 Copyright 2022 The Bricolage Grotesque Project Authors
 (https://github.com/ateliertriay/bricolage). quilt letters its signs in it.
-The one font that isn't in this directory: `src/scripts/demos/quilt/signs.woff2`
-goes with the act that draws them. It's a cut of quilt's own file, from
+It isn't in this directory: `src/scripts/demos/quilt/signs.woff2` goes with the
+act that draws them. It's a cut of quilt's own file, from
 `@fontsource-variable/bricolage-grotesque`, held at weight 700 and with only what
 a sign can say, a Modified Version under OFL §2:
 
     fonttools varLib.instancer bricolage-grotesque-latin-wght-normal.woff2 wght=700 -o 700.ttf
     pyftsubset 700.ttf --text="abcdefghijklmnopqrstuvwxyz0123456789 .,+" --layout-features=kern --no-hinting --flavor=woff2 --output-file=signs.woff2
+
+incomerank's big lines are in it too, and `src/scripts/demos/incomerank/type/display.woff2`
+goes with that act the same way. It's cut from the same package, at weight 700,
+with only what the evening can say, a Modified Version under OFL §2. The rupee is
+in the package's other file, so it's cut on its own and the two are put together:
+
+    fonttools varLib.instancer bricolage-grotesque-latin-wght-normal.woff2 wght=700 -o 700.ttf
+    fonttools varLib.instancer bricolage-grotesque-latin-ext-wght-normal.woff2 wght=700 -o 700-ext.ttf
+    pyftsubset 700.ttf --text="$SAYS" --layout-features=kern,tnum --output-file=a.ttf
+    pyftsubset 700-ext.ttf --text="₹" --layout-features=kern,tnum --output-file=b.ttf
+    pyftmerge a.ttf b.ttf    # merged.ttf, kept as display.woff2
+
+`$SAYS` is A to Z, a to z, 0 to 9, a space, `.,-–'&?%$`.
+
+## Inter
+
+Copyright 2016 The Inter Project Authors (https://github.com/rsms/inter).
+incomerank writes its small lines in it. Two files, at weights 500 and 600, that
+aren't in this directory either: `text-500.woff2` and `text-600.woff2` in
+`src/scripts/demos/incomerank/type/` go with the act. They're cuts of
+incomerank's own files, from `@fontsource/inter` 5.2.8, with the same letters and
+the rupee put in the same way, and `calt` kept as well, Modified Versions under
+OFL §2. All three of the act's files still say whose they are (name ID 0) and
+where the licence is (name ID 14).

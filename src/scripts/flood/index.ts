@@ -109,7 +109,7 @@ export async function start(
     sampleView(engine.view, x, y, s3);
     return s3[0] > 0.3;
   };
-  const sway = createSway(GRAVITY, wetAt);
+  const sway = createSway(GRAVITY);
   /** rising → draining → home → coda */
   let act: "rising" | "draining" | "home" | "coda" = "rising";
   let actT = 0;
@@ -169,7 +169,7 @@ export async function start(
         drowned: s3[0] > 0.5,
         surface: surfaceAt(engine.view, cx, h),
       });
-      sway.step(dt);
+      sway.step(dt, { w, h, view: engine.view, stirs });
       input.gx = sway.gx;
       input.gy = sway.gy;
       const depth = engine.wet / w;
