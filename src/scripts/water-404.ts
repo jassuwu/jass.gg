@@ -1,7 +1,7 @@
 /**
- * THE WATER (ticket 23), part one: the fuse. The reader lands on the 404 and
- * nothing happens. A few seconds pass. Then the emoji in the joke line starts
- * to cry, and its tears fill the page.
+ * THE WATER, part one: the fuse. The reader lands on the 404 and nothing
+ * happens. A few seconds pass. Then the emoji in the joke line starts to cry,
+ * and its tears fill the page.
  *
  * This file is only the delay. The water, the crying and everything that
  * floats live behind dynamic imports that are not fetched unless the reader is
@@ -14,7 +14,6 @@
  *   flood/            WebGPU. The tears are the fluid, the page is in the
  *                     tank, and there is a plug.
  *   water-404-gl.ts   WebGL2. Evan Wallace's heightfield, a floating monitor.
- *                     What this page had before, and still good.
  *   water-404-sim.ts  A 2D canvas and a chain of springs, for everyone else.
  *
  * Reduced motion: the fuse never lights. Rising water is nothing but motion.
@@ -28,8 +27,8 @@
  *
  * Escape stops it in every build, and the flood's plug does too.
  *
- * /404#flood is the impatient path, for jass showing someone and for anyone
- * who reads source: the same beat on a short fuse. The tank still starts dry,
+ * /404#flood is the impatient path, for showing someone and for anyone who
+ * reads source: the same beat on a short fuse. The tank still starts dry,
  * because the rise IS the bit. /404#flood=60 is the one exception, for looking
  * at a stage of it: the tank starts 60% full.
  */
@@ -39,8 +38,18 @@
 const FUSE_MS = 4500;
 /** How long before the beat the water is fetched and warmed up. */
 const EARLY_MS = 1300;
-/** A graphics driver can take forever to answer. The beat can't. */
-const PATIENCE_MS = 6000;
+/** A graphics driver can take forever to answer. The beat can't. But the first
+ * time, Safari takes over five seconds on an M4 to build the shaders, and a
+ * phone is slower: with less than this it would be given the older water. */
+const PATIENCE_MS = 12000;
+
+/** Safari 26.0 to 26.3, and every other browser on an iPhone that has it: what
+ * WebGPU draws there blinks (webkit.org/b/301627), and the page can't see that
+ * it does. Those browsers don't say which one they are, so this asks for
+ * something 26.4 was the first to have. */
+const flickers = (): boolean =>
+  navigator.vendor.startsWith("Apple") &&
+  !CSS.supports("display", "grid-lanes");
 
 const wait = (ms: number): Promise<void> =>
   new Promise((done) => setTimeout(done, ms));
@@ -75,7 +84,7 @@ export function register(): void {
   };
 
   const flood = async (): Promise<boolean> => {
-    if (!navigator.gpu) return false;
+    if (!navigator.gpu || flickers()) return false;
     const beat = wait(Math.min(fuse, EARLY_MS));
     const [{ start }, { createEngine }] = await Promise.all([
       import("./flood"),

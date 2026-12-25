@@ -5,6 +5,8 @@
  * been here for a while, monitor included, and go on at the first sign of
  * anybody.
  */
+import { toGround } from "./water-404-sensors";
+
 export interface Watch {
   /** Stands everything still if nobody has been here for `s` seconds. */
   rest(s: number): void;
@@ -20,8 +22,8 @@ const SIGNS = [
   "scroll",
   "resize",
 ];
-/** A phone turned this far, in degrees, is in somebody's hand. */
-const TURN = 8;
+/** A phone turned this far, in radians, is in somebody's hand. */
+const TURN = 0.14;
 
 /** Both have to be safe to call twice. */
 export function createWatch(play: () => void, pause: () => void): Watch {
@@ -32,8 +34,7 @@ export function createWatch(play: () => void, pause: () => void): Watch {
   /** The monitor was on, and stopped with the water. */
   let dark = false;
   let later = 0;
-  let beta = 0;
-  let gamma = 0;
+  let ground = [0, 0, 0];
 
   const light = (): void => {
     if (dark && tv) void tv.play().catch(() => {});
@@ -49,10 +50,9 @@ export function createWatch(play: () => void, pause: () => void): Watch {
     later = window.setTimeout(light, 400);
   };
   const onTurn = (e: DeviceOrientationEvent): void => {
-    if (e.beta == null || e.gamma == null) return;
-    if (Math.hypot(e.beta - beta, e.gamma - gamma) < TURN) return;
-    beta = e.beta;
-    gamma = e.gamma;
+    const now = toGround(e);
+    if (!now || Math.hypot(...now.map((v, i) => v - ground[i])) < TURN) return;
+    ground = now;
     here();
   };
   const onVis = (): void => {

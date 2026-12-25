@@ -5,6 +5,9 @@
  * at that body's pose instead of its place in the column.
  */
 
+/** Rows left empty between the page's picture and the small one under it. */
+export const GAP = 4;
+
 export const EMOJI = "\u{1F614}";
 
 /** One measured line-fragment of page text, in document coordinates. */
@@ -126,7 +129,7 @@ export interface Stage {
   readonly canvas: HTMLCanvasElement;
   readonly paper: [number, number, number];
   readonly dark: boolean;
-  /** Draws the whole page as it stands now. */
+  /** Draws the ink of the whole page as it stands now, on nothing. */
   draw(painter: Painter | null): HTMLCanvasElement;
   /** Re-measures everything. Call after a resize, a theme flip or a re-wrap. */
   measure(w: number, h: number, scale: number): void;
@@ -134,11 +137,10 @@ export interface Stage {
 
 export function createStage(): Stage | null {
   const canvas = document.createElement("canvas");
-  const ctx = canvas.getContext("2d", { alpha: false });
+  const ctx = canvas.getContext("2d");
   if (!ctx) return null;
   const scheme = matchMedia("(prefers-color-scheme: dark)");
   let runs: Run[] = [];
-  let css = "#fff";
   let w = 1;
   let h = 1;
   const stage = {
@@ -149,9 +151,10 @@ export function createStage(): Stage | null {
       w = nw;
       h = nh;
       canvas.width = Math.max(1, Math.round(w * scale));
-      canvas.height = Math.max(1, Math.round(h * scale));
+      const tall = Math.max(1, Math.round(h * scale));
+      canvas.height = tall + GAP + Math.ceil(tall / 3);
       stage.dark = scheme.matches;
-      css = getComputedStyle(document.body).backgroundColor || "#fff";
+      const css = getComputedStyle(document.body).backgroundColor || "#fff";
       /* on its own canvas: one readback would demote the big one to the CPU */
       const dot = document
         .createElement("canvas")
@@ -168,11 +171,23 @@ export function createStage(): Stage | null {
     draw(painter: Painter | null): HTMLCanvasElement {
       const s = canvas.width / w;
       ctx.setTransform(s, 0, 0, s, 0, 0);
-      ctx.fillStyle = css;
-      ctx.fillRect(0, 0, w, h);
+      ctx.clearRect(0, 0, w, h);
       ctx.textBaseline = "alphabetic";
       for (const r of runs) if (!painter?.owns(r.node)) paintRun(ctx, r);
       painter?.paint(ctx);
+      if (!painter) return canvas;
+      /* what has come loose may also be on the screen itself, in front of the
+         water. Here is where that is, under the page and small, so the shader
+         doesn't show it twice */
+      const under = Math.round(h * s);
+      ctx.clearRect(0, h, w, h);
+      ctx.save();
+      ctx.setTransform(s / 3, 0, 0, s / 3, 0, under + GAP);
+      ctx.beginPath();
+      ctx.rect(0, 0, w, h);
+      ctx.clip();
+      painter.paint(ctx);
+      ctx.restore();
       return canvas;
     },
   };

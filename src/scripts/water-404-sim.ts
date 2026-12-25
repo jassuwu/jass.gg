@@ -1,12 +1,11 @@
 /**
- * THE WATER (ticket 23), part two: the water. jass's directive was to copy a
- * physics that already works, not to invent one, so the surface here is the
- * classic spring-column heightfield from Michael Hoffman's "Make a Splash
- * With Dynamic 2D Water Effects" — every column of water is a spring obeying
- * Hooke's law, and neighbouring columns pull on each other so waves actually
- * travel. The proven constants and the update loop are vendored verbatim
- * (adapted from C# to TypeScript, y-axis flipped for canvas) from the
- * official Tuts+ repository:
+ * THE WATER, part two, for a browser with neither WebGPU nor WebGL2. The
+ * surface is the classic spring-column heightfield from Michael Hoffman's
+ * "Make a Splash With Dynamic 2D Water Effects" — every column of water is a
+ * spring obeying Hooke's law, and neighbouring columns pull on each other so
+ * waves actually travel. The constants and the update loop are vendored
+ * verbatim (adapted from C# to TypeScript, y-axis flipped for canvas) from
+ * the official Tuts+ repository:
  *
  *   https://github.com/tutsplus/unity-2d-water-effect  (Water.cs)
  *
@@ -42,12 +41,6 @@
  * Everything around it — the tears, the rise, the pointer, the drawing —
  * is scenario code, not physics.
  *
- * The other candidates, for the record: Pavel Dobryakov's WebGL fluid is
- * dye advection in a sealed box — gorgeous, but nothing pools and nothing
- * rises, which is the whole bit. LiquidFun pools beautifully and costs a
- * megabyte of emscripten. This is ~4 KB and it is the same water every
- * platformer you loved used.
- *
  * The scenario: the 😔 in the joke line tears up. Drops form, fall, splash.
  * Water accumulates from the bottom over MINUTES — the reader who leaves at
  * twenty seconds sees an inch of water and a crying emoji, which is already
@@ -59,15 +52,13 @@
  * If the frame budget slips the sim shrinks (fewer spread passes, then
  * coarser columns) and the frame rate does not. Hidden tab: the loop stops
  * dead. Reduced motion flipping on mid-flood: everything drains (removed).
- * No sound in this pass.
  */
 import { createWatch } from "./water-404-watch";
 
 /* ---- the vendored physics (Water.cs, adapted) ---- */
 
 /** springconstant, damping, spread — Hoffman's tuning, not ours. Unitless,
- * per fixed step; the feel lives in these three numbers and they are the
- * thing we were told to copy. */
+ * per fixed step; the feel lives in these three numbers. */
 const K = 0.02;
 const DAMP = 0.04;
 const SPREAD = 0.05;
@@ -382,11 +373,10 @@ export function start(): void {
   let acc = 0;
   let slow = 0;
   /* The load-shed threshold, calibrated to the display rather than assumed.
-     A hard-coded 25ms read a 30Hz monitor — every frame 33ms by DESIGN — as
-     a machine in trouble and shed the sim to the floor in seconds. So the
-     first 40 frames establish the display's own cadence (median, so one GC
-     hiccup can't skew it) and "slow" means half again over THAT. Until
-     calibration lands, nothing is judged. */
+     A 30Hz monitor, every frame 33ms by DESIGN, is not a machine in trouble.
+     So the first 40 frames establish the display's own cadence (median, so
+     one GC hiccup can't skew it) and "slow" means half again over THAT.
+     Until calibration lands, nothing is judged. */
   const sample: number[] = [];
   let slowT = 0;
 
@@ -435,8 +425,8 @@ export function start(): void {
   const watch = createWatch(play, pause);
 
   /* Debounced, and split by axis: iOS fires resize on every URL-bar
-     collapse — which is to say on scrolling — and the old undebounced
-     full-rebuild flattened the flood every time. A height-only change
+     collapse — which is to say on scrolling — and a full rebuild every
+     time would flatten the flood. A height-only change
      re-hangs the frame and keeps the water; only a real width change
      rebuilds the columns. */
   let resizeTimer: number | undefined;

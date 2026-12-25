@@ -17,16 +17,21 @@
  * the floor so the iOS URL bar can move the top without touching the water.
  */
 
+import { DIMPLE, SHEET } from "./volume-skin";
+
 export const MAX_BODIES = 32;
 export const MAX_STIRS = 8;
 export const MAX_SPAWN = 8192;
-export const FOAM_N = 16384;
+/** Slots for foam and bubbles. They live until they surface, so a deep tank
+ * holds a lot of them. */
+export const POOL = { desk: 24576, phone: 8192 } as const;
 export const MAX_DROPS = 49152;
 export const RIP_X = 384;
 export const RIP_Z = 144;
 
 /** Everything both the solver and the shaders read. */
 export const COMMON = /* wgsl */ `
+/* c.y 1: only its top still holds water */
 struct Bod { a: vec4f, b: vec4f, c: vec4f }
 struct Sti { a: vec4f, b: vec4f }
 struct U {
@@ -34,7 +39,8 @@ struct U {
   vdim: vec4u,   // voxels; w: over-relaxation x 4096
   size: vec4f,   // w h px, dx, tank depth px
   time: vec4f,   // substep dt, clock, seed, how long the light has to change
-  grav: vec4f,   // cells/s^2, y up; z: |g|; w: how beaten the water is
+  grav: vec4f,   // cells/s^2, y up; z: |g|, all three ways; w: how beaten the
+                 // water is
   cnt: vec4u,    // bodies, stirs, spawns, capacity
   drain: vec4f,  // x, r in cells, on, tier. Not on: minus how fast water
                  // that is left alone slows down, 1/s
@@ -42,24 +48,53 @@ struct U {
   cam: vec4f,    // tilt, z of the page plane px, canvas px per css px, clean
   rip: vec4f,    // px of ripple skin across and down; how coarse a cell is;
                  // how near the bottom of its draining, 0 to 1
+  tilt: vec4f,   // gravity towards the glass, cells/s^2; the lowest pressure
+                 // allowed, cells/s; how far the lid is open, for when there is
+                 // a lid: water over the top is gone until gravity brings it
+                 // back; how flat the tank lies, 0 to 1
+  kick: vec4f,   // cells/s to gain this substep, y up; a seed for each throw
+  up: vec4f,     // against gravity, in the glass, y up, length 1; how much of
+                 // gravity lies in the glass, 0 to 1; how long this frame is,
+                 // s. The first three and how flat the tank lies follow grav a
+                 // quarter of a second late
+  skin: vec4f,   // the small waves: px a cell, cells across, cells deep; how
+                 // strong gravity is for them, 0 to 1
   bod: array<Bod, ${MAX_BODIES}>,
   sti: array<Sti, ${MAX_STIRS}>,
 }
+/** Water too thin for the field, or a tear still hanging on.
+ * a: middle, px, y down, z from the page; radius, px.
+ * b: half its streak, px, y down; how much of it there is, 0 to 1; seconds
+ * since it left the water. */
+struct Drop { a: vec4f, b: vec4f }
+/** Air in water, or water in air, in cells. Dead at life 0. \`size\` is 1 for an
+ * ordinary one, 2.5 px in radius. */
+struct Foam { pos: vec3f, life: f32, vel: vec3f, size: f32 }
 const RX = ${RIP_X}u;
 const RZ = ${RIP_Z}u;
+/** The field is water above this. */
+const ISO = 0.42;
+
+/** The one ruler for the waterline, the light and the small waves, whichever
+ * way the tank is held: px across gravity from its middle, and px in from the
+ * page. s is a place on screen. */
+fn along(s: vec2f, z: f32) -> vec2f {
+  let c = s - 0.5 * u.size.xy;
+  return vec2f(c.x * u.up.y + c.y * u.up.x, z);
+}
 `;
 
 export const SIM = /* wgsl */ `
 ${COMMON}
+/** air: s in the air, 0 in the water, and below 0 how long it has been lying on
+ * something dry. */
 struct P { pos: vec3f, vol: f32, vel: vec3f, air: f32 }
 struct S { ou: f32, uu: f32, ov: f32, vv: f32, oc: f32, uc: f32, vc: f32, mask: u32 }
-struct F { pos: vec3f, life: f32, vel: vec3f, size: f32 }
-struct D { a: vec4f, b: vec4f }
 struct Args { gx: u32, gy: u32, gz: u32, n: u32, dv: vec4u, fv: vec4u }
 
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var<storage, read_write> parts: array<P>;
-@group(0) @binding(2) var<storage, read_write> cnt: array<atomic<u32>, 4>;
+@group(0) @binding(2) var<storage, read_write> cnt: array<atomic<u32>, 8>;
 @group(0) @binding(3) var<storage, read_write> ga: array<atomic<i32>>;
 @group(0) @binding(4) var<storage, read_write> vel: array<vec4f>;
 @group(0) @binding(5) var<storage, read_write> old: array<vec4f>;
@@ -68,7 +103,7 @@ struct Args { gx: u32, gy: u32, gz: u32, n: u32, dv: vec4u, fv: vec4u }
 @group(0) @binding(8) var<storage, read_write> q: array<f32>;
 @group(0) @binding(9) var<storage, read_write> solid: array<S>;
 @group(0) @binding(10) var<storage, read> spawns: array<P>;
-@group(0) @binding(11) var<storage, read_write> foam: array<F>;
+@group(0) @binding(11) var<storage, read_write> foam: array<Foam>;
 @group(0) @binding(12) var<storage, read_write> va: array<atomic<i32>>;
 @group(0) @binding(13) var<storage, read_write> vb: array<f32>;
 @group(0) @binding(14) var vout: texture_storage_3d<rgba16float, write>;
@@ -79,13 +114,21 @@ struct Args { gx: u32, gy: u32, gz: u32, n: u32, dv: vec4u, fv: vec4u }
 @group(0) @binding(19) var ripOut: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(20) var<storage, read_write> dens: array<f32>;
 @group(0) @binding(21) var<storage, read_write> args: Args;
-@group(0) @binding(22) var<storage, read_write> drops: array<D>;
-@group(0) @binding(23) var<storage, read_write> surf: array<f32>;
+@group(0) @binding(22) var<storage, read_write> drops: array<Drop>;
 @group(0) @binding(24) var<storage, read_write> parts2: array<P>;
 @group(0) @binding(25) var vin: texture_3d<f32>;
 @group(0) @binding(26) var smp: sampler;
 @group(0) @binding(27) var<storage, read_write> occ: array<vec2f>;
+@group(0) @binding(28) var<storage, read_write> plumbed: array<f32>;
+@group(0) @binding(29) var<storage, read_write> fathoms: array<vec4f>;
+@group(0) @binding(30) var deepOut: texture_storage_2d<rgba16float, write>;
 
+/* cnt: particles, drops, foam so far, what is left after a pack, and four to
+   spare */
+/* POOL, how many slots of foam this machine gets, comes from the engine, as a
+   plain constant. As an override it would be handed to passes that never read
+   it, and Safari 26 refuses to build those: no iPhone would get this water */
+${DIMPLE}
 const FX = 32768.0;
 /** Below this a cell is spray: it falls, it does not push. */
 const WET = 0.16;
@@ -93,6 +136,16 @@ const WET = 0.16;
 fn I(p: vec3i) -> u32 {
   return u32(p.x) + u.dim.x * (u32(p.y) + u.dim.y * u32(p.z));
 }
+/** Gravity in the tank: z towards the glass, where a phone's face is. */
+fn down() -> vec3f { return vec3f(u.grav.xy, u.tilt.x); }
+/** Height of the window's own top. Leaning far enough to pour, the tank has a
+ * lid there. By \`up\`, which a shake doesn't swing. */
+fn brim() -> f32 { return u.size.y / u.size.z + 1.0; }
+fn over() -> bool { return u.up.y * u.up.z < 0.8; }
+/** The face that lid closes. The row under it may be cut, but never to less
+ * than a third of a cell. */
+fn lid() -> i32 { return i32(ceil(brim() - 0.35)); }
+
 fn hash(n: u32) -> f32 {
   var x = n * 747796405u + 2891336453u;
   x = ((x >> ((x >> 28u) + 4u)) ^ x) * 277803737u;
@@ -120,7 +173,7 @@ fn mkargs() {
   args.gz = 1u;
   args.n = n;
   args.dv = vec4u(6u, min(atomicLoad(&cnt[1]), ${MAX_DROPS}u), 0u, 0u);
-  args.fv = vec4u(6u, ${FOAM_N}u, 0u, 0u);
+  args.fv = vec4u(6u, POOL, 0u, 0u);
 }
 
 /** With the plug out the array fills with holes: close them up. */
@@ -161,6 +214,7 @@ fn solids(@builtin(global_invocation_id) id: vec3u) {
     let pv = p + vec2f(0.5, 0.0);
     let pc = p + vec2f(0.5, 0.5);
     let a = sd(b, pu); let c = sd(b, pv); let d = sd(b, pc);
+    if (b.c.y > 0.5) { if (d < 1.6) { s.mask |= 1u << i; } continue; }
     if (a < du) { du = a; s.uu = bv(b, pu).x; }
     if (c < dv) { dv = c; s.vv = bv(b, pv).y; }
     if (d < dc) { dc = d; let w = bv(b, pc); s.uc = w.x; s.vc = w.y; }
@@ -171,6 +225,11 @@ fn solids(@builtin(global_invocation_id) id: vec3u) {
   s.oc = clamp(dc + 0.5, 0.0, 1.0);
   solid[id.x + u.dim.x * id.y] = s;
 }
+
+/** On its way from an eye, or thrown up by what came from one: thinned, and in
+ * the air. It is nobody's pool. A jet is packed as tight as one, and with a
+ * pressure of its own would burst high up wherever faster water met slower. */
+fn flies(p: P) -> bool { return p.vol < 0.95 && p.air > 0.0; }
 
 /* ---- particles to grid ---- */
 
@@ -212,7 +271,7 @@ fn p2g(@builtin(global_invocation_id) id: vec3u) {
   put(p.pos, vec3f(0.0, 0.5, 0.5), 0u, p.vol, p.vel.x);
   put(p.pos, vec3f(0.5, 0.0, 0.5), 1u, p.vol, p.vel.y);
   put(p.pos, vec3f(0.5, 0.5, 0.0), 2u, p.vol, p.vel.z);
-  put(p.pos, vec3f(0.5, 0.5, 0.5), 6u, p.vol, 0.125);
+  put(p.pos, vec3f(0.5, 0.5, 0.5), select(6u, 7u, flies(p)), p.vol, 0.125);
 }
 
 fn inside(p: vec3i) -> bool {
@@ -236,6 +295,29 @@ fn hand(v: vec3f, p: vec3f) -> vec3f {
     o += r / max(d, 0.4) * s.b.w * 4.5 * w * vec3f(1.0, 1.0, 0.6);
   }
   return o;
+}
+
+/** A throw comes up in fingers about a hand's breadth apart, not as one block. */
+fn ragged(p: vec2f) -> f32 {
+  let x = p * u.size.z / 90.0 + u.kick.w * 61.0;
+  let b = vec2u(floor(x)); let f = smoothstep(vec2f(0.0), vec2f(1.0), fract(x));
+  let k = b.x + b.y * 57u;
+  let n = mix(mix(hash(k), hash(k + 1u), f.x), mix(hash(k + 57u), hash(k + 58u), f.x), f.y);
+  return 0.7 + 0.6 * n;
+}
+
+/** What a throw gives the water here. No air gets in under it, so what lies on
+ * the floor stays there and the top goes furthest: thrown all at once, it left a
+ * hole along the floor as long as the tank. The rest of it stretches, half water
+ * and half air, and goes up the whole page on a phone. */
+fn thrown(p: vec2f) -> vec3f {
+  let up = u.up.xy;
+  let half = 0.5 * u.size.xy / u.size.z;
+  let high = dot(p - 1.0 - half, up) + dot(half, abs(up));
+  let deep = u.cam.w * half.x / dot(half, abs(vec2f(up.y, up.x))) / u.size.z;
+  let most = mix(1.6, 1.4, smoothstep(450.0, 750.0, min(u.size.x, u.size.y)));
+  let rise = max(dot(u.kick.xy, up), 0.0) * (most * sqrt(clamp(high / max(deep, 1.0), 0.0, 1.1)) - 1.0);
+  return (u.kick.xyz + vec3f(up * rise, 0.0)) * ragged(p);
 }
 
 @compute @workgroup_size(4, 4, 4)
@@ -262,6 +344,7 @@ fn gridstart(@builtin(global_invocation_id) id: vec3u) {
   if (u.drain.z > 0.0) { hole = clamp(u.drain.y + 0.5 - abs(f32(p.x) + 0.5 - u.drain.x), 0.0, 1.0); }
   if (p.y == 1) { o.y = hole; }
   if (p.y < 1 || !ix || !iz) { o.y = 0.0; }
+  if (over() && p.y == lid()) { o.y = u.tilt.z; }
   if (p.z <= 1 || p.z >= hi.z || !ix || !iy) { o.z = 0.0; }
 
   var ok = 0u;
@@ -271,7 +354,8 @@ fn gridstart(@builtin(global_invocation_id) id: vec3u) {
   old[c] = vec4f(v, f32(ok));
 
   let f = vec3f(p);
-  v += u.grav.xyz * vec3f(1.0, 1.0, 0.0) * u.time.x * vec3f(has);
+  v += down() * u.time.x * vec3f(has);
+  if (any(u.kick.xyz != vec3f(0.0))) { v += thrown(f.xy) * vec3f(has); }
   if (u.drain.z > 0.0 && has.x) {
     /* the floor tips towards the hole, further and further as it empties, or
        the last hand's breadth would just lie there */
@@ -289,6 +373,7 @@ fn gridstart(@builtin(global_invocation_id) id: vec3u) {
   if (ix && iy && iz && inB) { wall = vec3f(select(0.0, s.uu, p.x > 1), select(0.0, s.vv, p.y > 1), 0.0); }
   vel[c] = vec4f(mix(wall, v, o), 0.0);
   geo[c] = vec4f(o, select(1.0, s.oc, inB));
+  if (over() && p.y == lid() - 1) { geo[c].w *= min(brim() - f.y, 1.0); }
 
   var r = 0.0;
   if (inside(p)) {
@@ -297,6 +382,7 @@ fn gridstart(@builtin(global_invocation_id) id: vec3u) {
     if (p.x == 1) { r += raw(p - vec3i(1, 0, 0)); }
     if (p.x == hi.x - 1) { r += raw(p + vec3i(1, 0, 0)); }
     if (p.y == 1) { r += raw(p - vec3i(0, 1, 0)); }
+    if (over() && p.y == lid() - 1) { r += raw(p + vec3i(0, 1, 0)); }
     if (p.z == 1) { r += raw(p - vec3i(0, 0, 1)); }
     if (p.z == hi.z - 1) { r += raw(p + vec3i(0, 0, 1)); }
   }
@@ -309,26 +395,45 @@ fn wet(p: vec3i) -> bool {
   return dens[c] > WET && geo[c].w > 0.02;
 }
 
+/** How full a cell is of what it can hold. 0.5 is where the surface runs
+ * through its middle. */
+fn filled(c: u32) -> f32 { return dens[c] / max(geo[c].w, 0.35); }
+/** The pressure is 0 at the surface, not at the middle of the next dry cell:
+ * the pull there is this much harder. Take the whole cell for it, and a wave
+ * lower than half of one is a floor like any other, and stands still. */
+fn steep(here: f32, there: f32) -> f32 {
+  return 1.0 / clamp((here - 0.5) / max(here - there, 1e-3), 0.2, 1.0);
+}
+fn edge(p: vec3i, here: f32) -> f32 {
+  if (wet(p)) { return 1.0; }
+  return steep(here, filled(I(p)));
+}
+
 @compute @workgroup_size(4, 4, 4)
 fn diverge(@builtin(global_invocation_id) id: vec3u) {
   if (any(id >= u.dim.xyz)) { return; }
   let p = vec3i(id);
   let c = I(p);
-  if (!wet(p)) { q[c] = 0.0; cell[c] = vec4f(0); return; }
+  if (!wet(p)) { q[c] = 0.0; cell[c] = vec4f(0.0, 0.0, 0.0, filled(c)); return; }
   let X = vec3i(1, 0, 0); let Y = vec3i(0, 1, 0); let Z = vec3i(0, 0, 1);
   let a = geo[c]; let ax = geo[I(p + X)].x; let ay = geo[I(p + Y)].y; let az = geo[I(p + Z)].z;
   let v = vel[c];
   var div = vel[I(p + X)].x - v.x + vel[I(p + Y)].y - v.y + vel[I(p + Z)].z - v.z;
-  let sum = a.x + a.y + a.z + ax + ay + az;
+  let f = filled(c);
+  let lo = vec3f(edge(p - X, f), edge(p - Y, f), edge(p - Z, f));
+  let hi = vec3f(edge(p + X, f), edge(p + Y, f), edge(p + Z, f));
+  let sum = dot(a.xyz, lo) + dot(vec3f(ax, ay, az), hi);
   /* squeezed cells ask for room, slack ones deep inside give some back */
-  let r = dens[c] / max(a.w, 0.35) - 1.0;
-  let deep = wet(p + X) && wet(p - X) && wet(p + Y) && (p.y == 1 || wet(p - Y));
+  let r = f - 1.0;
+  /* but not where a box takes part of the cell. Water keeps a hair off a box, so
+     there it always looks slack, and would be sucked in under the monitor */
+  let deep = geo[c].w > 0.98 && wet(p + X) && wet(p - X) && wet(p + Y) && (p.y == 1 || wet(p - Y));
   let ask = select(clamp(r - 0.05, 0.0, 0.8), clamp(r, -0.25, 1.0), deep);
   /* gently: asked for faster than the solver can carry it down a deep tank,
      the answer comes late, overshoots, and a still pool shakes itself apart */
   let ease = 0.09 * clamp((2.0 - f32(u.vdim.w) / 4096.0) / 0.07, 0.4, 1.0);
   div -= clamp(ask * ease / max(u.time.x, 1e-3), -4.0, 11.0);
-  cell[c] = vec4f(div, select(0.0, 1.0 / sum, sum > 0.01), 1.0, r);
+  cell[c] = vec4f(div, select(0.0, 1.0 / sum, sum > 0.01), 1.0, f);
 }
 
 /* ---- pressure ---- */
@@ -347,7 +452,16 @@ fn relax(@builtin(global_invocation_id) g: vec3u) {
   let s = a.x * q[c - 1u] + geo[c + 1u].x * q[c + 1u] +
           a.y * q[c - dy] + geo[c + dy].y * q[c + dy] +
           a.z * q[c - dz] + geo[c + dz].z * q[c + dz];
-  q[c] = mix(q[c], (s - k.x) * k.y, f32(u.vdim.w) / 4096.0);
+  /* water that was thrown, or turned over, may let go of the floor: nothing
+     pulls it back but its own weight */
+  q[c] = max(mix(q[c], (s - k.x) * k.y, f32(u.vdim.w) / 4096.0), u.tilt.y);
+}
+
+/** Both x: wet or not, y: how full. */
+fn pull(a: vec2f, b: vec2f) -> f32 {
+  if (a.x + b.x < 0.5) { return 0.0; }
+  if (a.x + b.x > 1.5) { return 1.0; }
+  return select(steep(b.y, a.y), steep(a.y, b.y), a.x > 0.5);
 }
 
 @compute @workgroup_size(4, 4, 4)
@@ -357,10 +471,10 @@ fn project(@builtin(global_invocation_id) id: vec3u) {
   let dy = u.dim.x;
   let dz = u.dim.x * u.dim.y;
   let o = geo[c].xyz;
-  let here = cell[c].z;
-  let near = vec3f(cell[c - 1u].z, cell[c - dy].z, cell[c - dz].z);
+  let here = cell[c].zw;
+  let l = cell[c - 1u].zw; let d = cell[c - dy].zw; let b = cell[c - dz].zw;
   let grad = q[c] - vec3f(q[c - 1u], q[c - dy], q[c - dz]);
-  let on = vec3f((near + here) > vec3f(0.5));
+  let on = vec3f(pull(here, l), pull(here, d), pull(here, b));
   vel[c] = vec4f(vel[c].xyz - grad * o * on, 0.0);
 }
 
@@ -406,10 +520,23 @@ fn grid(p: vec3f) -> G {
   return G(vec3f(a.x, b.x, c.x), vec3f(a.y, b.y, c.y));
 }
 
-fn froth(p: vec3f, v: vec3f, seed: u32, life: f32, size: f32) {
-  let at = atomicAdd(&cnt[2], 1u) % ${FOAM_N}u;
-  let r = vec3f(hash(seed), hash(seed + 7u), hash(seed + 13u)) - 0.5;
-  foam[at] = F(p + r * 0.7, life * (0.6 + 0.8 * hash(seed + 19u)), v + r * (3.0 + 0.25 * length(v)), size * (0.32 + 1.5 * pow(hash(seed + 23u), 3.0)));
+/** Air as breaking water cuts it up: many specks, some beads, now and then one
+ * like a pea. A size of 1 is a radius of 2.5px. */
+fn bead(seed: u32) -> f32 {
+  let h = hash(seed); let t = hash(seed + 29u);
+  if (h < 0.35) { return 0.4 / pow(1.6 - 0.6 * t, 2.0); }
+  if (h > 0.985) { return 1.6 + 2.0 * t * t; }
+  return 0.4 * pow(1.0 - 0.96 * t, -3.0 / 7.0);
+}
+/** A puff of it: one gulp comes up as many. */
+fn froth(p: vec3f, v: vec3f, seed: u32, many: u32, size: f32) {
+  for (var n = 0u; n < many; n++) {
+    let k = seed + n * 131u;
+    let at = atomicAdd(&cnt[2], 1u) % POOL;
+    let r = vec3f(hash(k), hash(k + 7u), hash(k + 13u)) - 0.5;
+    /* a life over 1 is one that has not begun to run out */
+    foam[at] = Foam(p + r * 0.7, 2.0, v * (0.85 + 0.3 * hash(k + 19u)) + r * (3.0 + 0.25 * length(v)), size * bead(k + 23u));
+  }
 }
 
 @compute @workgroup_size(64)
@@ -424,22 +551,26 @@ fn g2p(@builtin(global_invocation_id) id: vec3u) {
   let un = u.rip.z;
   var move_ = p.vel;
   var r = 0.0;
+  let jet = select(0.0, 1.0, flies(p));
   if (p.pos.y > f32(u.dim.y) - 1.6) {
-    p.vel += u.grav.xyz * vec3f(1.0, 1.0, 0.0) * dt;
+    p.vel += down() * dt;
     move_ = p.vel;
     p.air += dt;
   } else {
     r = rho(p.pos);
     let g = grid(p.pos);
-    /* a jet in flight is packed enough to pass for a pool, and the pressure
-       would pleat it at every cell: it flies free until it hits something */
-    let rel = length(p.vel - g.was);
-    let jet = (1.0 - smoothstep(0.2, 0.9, p.vol)) * smoothstep(14.0, 34.0, length(p.vel) * un) * (1.0 - smoothstep(9.0, 22.0, rel * un));
-    let lo = mix(0.12, 0.3, jet);
+    /* it falls, whatever else is in the air with it, until it is in the water */
+    let rel = length(p.vel - g.was) * (1.0 - jet);
+    if (jet > 0.0 && u.cnt.y > 0u) { p.vel = hand(p.vel, p.pos); }
+    /* and just out of the eye, at full pressure, it goes through a wave that
+       laps over it, which would blow the whole arc apart */
+    let young = jet * (1.0 - smoothstep(0.12, 0.22, p.air)) * smoothstep(22.0, 34.0, length(p.vel) * un);
+    let lo = mix(0.12, 0.3, jet) + 0.6 * young;
     let body = smoothstep(lo, lo + 0.33, r);
     /* spray is ballistic; water keeps nearly all of its own swirl */
     let keep = mix(1.0, pow(0.97, dt * 120.0), body);
-    p.vel = mix(g.now, p.vel + g.now - g.was, keep) * (1.0 - body * max(0.0, -u.drain.z) * dt);
+    let gain = mix(g.now - g.was, down() * dt, jet * (1.0 - body));
+    p.vel = mix(g.now, p.vel + gain, keep) * (1.0 - body * max(0.0, -u.drain.z) * dt);
     move_ = mix(p.vel, g.now, body);
     let sp = length(p.vel);
     if (r > mix(0.4, lo + 0.2, jet)) {
@@ -448,15 +579,21 @@ fn g2p(@builtin(global_invocation_id) id: vec3u) {
         let rx = u32(clamp((p.pos.x - 1.0) * u.size.z / u.rip.x, 0.0, 0.999) * f32(RX));
         let rz = u32(clamp(((p.pos.z - 1.0) * u.size.z * 2.5 + 60.0 * hash(seed + 3u)) / u.rip.y, 0.0, 0.999) * f32(RZ));
         atomicAdd(&imp[rx + RX * rz], i32(clamp(p.vel.y * un, -80.0, 20.0) * un * un * sqrt(p.vol) * 200.0));
-        if (hash(seed + 1u) < clamp((sp * un - 12.0) * 0.014, 0.0, 0.75) * un * un * sqrt(p.vol)) { froth(p.pos, p.vel * 0.45, seed, 0.75, 1.0); }
+        /* and a dent in the surface itself, from what comes down on it */
+        let fell = dot(p.vel.xy, -u.up.xy) * u.size.z - 40.0;
+        if (fell > 0.0) {
+          let spot = (p.pos - 1.0) * u.size.z;
+          atomicAdd(&imp[dimple(along(vec2f(spot.x, u.size.y - spot.y), spot.z))], i32(min(fell, 1200.0) * 0.12 * 64.0 * pow(p.vol, 0.6667)));
+        }
+        if (hash(seed + 1u) < clamp((sp * un - 12.0) * 0.014, 0.0, 0.75) * 0.25 * un * un * sqrt(p.vol)) { froth(p.pos, p.vel * (0.3 + 0.4 * hash(seed + 4u)), seed, 3u + u32(6.0 * hash(seed + 2u)), 1.0); }
       }
       p.air = 0.0;
-    } else { p.air += dt; }
+    } else { p.air += dt * select(1.0, 4.0, p.air < 0.0); }
     /* white water: where neighbours disagree, near the air, at speed */
     if (r < 0.95 && r > 0.1) {
       /* the tank makes white water; a jet in the air sheds hardly any */
       let chance = clamp((rel * un - 7.0) * 0.06, 0.0, 1.0) * clamp((sp * un - 14.0) * 0.035, 0.0, 1.0) * un * un * p.vol;
-      if (hash(seed + 5u) < chance * dt * mix(9.0, 42.0, smoothstep(0.25, 0.6, r))) { froth(p.pos, p.vel, seed, 0.8, 0.85); }
+      if (hash(seed + 5u) < chance * dt * mix(3.0, 14.0, smoothstep(0.25, 0.6, r))) { froth(p.pos, p.vel, seed, 3u, 0.85); }
     }
     /* a tear is let out thin and takes its full room once it lands */
     let slow = 1.0 - smoothstep(vec2f(5.0, 14.0), vec2f(14.0, 34.0), vec2f(sp * un));
@@ -486,13 +623,14 @@ fn g2p(@builtin(global_invocation_id) id: vec3u) {
       /* a crown: the rim goes out, the middle goes up, both raggedly */
       let ring = smoothstep(0.1, 0.8, abs(c.x));
       p.vel += vec3f(sign(c.x) * ring * (0.5 + 0.7 * j.y), 0.7 + 0.7 * ring + 1.2 * j.x * j.x, (j.z - 0.5) * 0.8) * s.b.w * k * (1.35 - 0.6 * smoothstep(0.7, 0.98, r));
-      if (j.y > 1.0 - 0.55 * min(un * un, 1.0) * smoothstep(6.0, 40.0, s.b.w * un)) { froth(p.pos, p.vel * (0.7 + 0.5 * j.z), seed, 1.0, 1.1); }
+      if (j.y > 1.0 - 0.55 * min(un * un, 1.0) * smoothstep(6.0, 40.0, s.b.w * un)) { froth(p.pos, p.vel * (0.7 + 0.5 * j.z), seed, 1u, 1.1); }
     }
   }
   let sp = length(p.vel);
   let cap = 230.0 / min(un, 1.0);
   if (sp > cap) { p.vel *= cap / sp; }
   move_ *= min(1.0, cap / max(length(move_), 1.0));
+  let from_ = p.pos.y;
   p.pos += move_ * dt;
 
   /* the boxes */
@@ -509,9 +647,17 @@ fn g2p(@builtin(global_invocation_id) id: vec3u) {
       var nn = vec2f(sd(b, p.pos.xy + vec2f(e, 0.0)) - sd(b, p.pos.xy - vec2f(e, 0.0)),
                      sd(b, p.pos.xy + vec2f(0.0, e)) - sd(b, p.pos.xy - vec2f(0.0, e)));
       nn = nn / max(length(nn), 1e-4);
+      let roof = b.c.y > 0.5;
+      if (roof && (nn.y < 0.6 || d < -1.5)) { continue; }
       p.pos = vec3f(p.pos.xy - nn * d, p.pos.z);
       let vn = dot(p.vel.xy - bv(b, p.pos.xy), nn);
-      if (vn < 0.0) { p.vel = vec3f(p.vel.xy - nn * vn * 1.15, p.vel.z); }
+      if (vn * un < -14.0 && jet > 0.0 && r < 0.3) {
+        /* what lands on something dry goes every way there is along it, over
+           the front too */
+        let th = 6.2832 * hash(seed + 31u);
+        p.vel += vec3f(vec2f(nn.y, -nn.x) * cos(th) * -vn * 0.3 - nn * vn * (1.0 + 0.22 * hash(seed + 37u)), sin(th) * -vn * 0.3);
+      } else if (vn < 0.0) { p.vel = vec3f(p.vel.xy - nn * vn * 1.15, p.vel.z); }
+      p.air = max(min(p.air, 0.0) - 5.0 * dt, -3.0);
       /* a thin layer on top of a box does not sit there: it runs to the low
          side, or the near one if there is no low side */
       if (r < 0.75 && nn.y > 0.6) {
@@ -519,12 +665,18 @@ fn g2p(@builtin(global_invocation_id) id: vec3u) {
         let tt = vec2f(nn.y, -nn.x);
         let way = select(sign(dot(l, tt)), -sign(tt.y), abs(tt.y) > 0.03);
         let on = dot(p.vel.xy - bv(b, p.pos.xy), tt);
-        p.vel += vec3f(tt * (way * u.grav.z * 0.16 * dt - on * (1.0 - exp(-dt * 1.2))), 0.0);
+        p.vel += vec3f(tt * (way * u.grav.z * select(0.16, 0.3, roof) * dt - on * (1.0 - exp(-dt * 1.2))), 0.0);
       }
     }
   }
   /* the tank */
   let e = 0.03 + 0.05 * hash(id.x);
+  if (over()) {
+    /* what was already over the top when it turned stays gone till it's back */
+    let top = min(brim(), f32(lid())) - e;
+    if (p.pos.y > top && from_ < top + 1.0 && u.tilt.z < 1.0) { p.pos.y = top; p.vel.y = min(p.vel.y, 0.0); }
+    p.pos.y = min(p.pos.y, f32(u.dim.y) + 40.0);
+  }
   if (p.pos.x < 1.0 + e) { p.pos.x = 1.0 + e; p.vel.x = max(p.vel.x, 0.0); }
   if (p.pos.x > hi.x - e) { p.pos.x = hi.x - e; p.vel.x = min(p.vel.x, 0.0); }
   if (p.pos.z < 1.0 + e) { p.pos.z = 1.0 + e; p.vel.z = max(p.vel.z, 0.0); }
@@ -538,7 +690,7 @@ fn g2p(@builtin(global_invocation_id) id: vec3u) {
         let k = -p.vel.y;
         let th = 6.2832 * hash(seed + 31u);
         p.vel = vec3f(p.vel.x + cos(th) * k * 0.3, k * 0.22 * hash(seed + 37u), p.vel.z + sin(th) * k * 0.2);
-      } else { p.vel.y = max(p.vel.y, 0.0); }
+      } else { p.vel.y = max(p.vel.y, 0.0); p.air = max(min(p.air, 0.0) - 5.0 * dt, -3.0); }
       if (r < 0.3) { p.vel = vec3f(p.vel.x * exp(-dt * 3.0), p.vel.y, p.vel.z * exp(-dt * 3.0)); }
     }
   }
@@ -549,25 +701,54 @@ fn g2p(@builtin(global_invocation_id) id: vec3u) {
 
 @compute @workgroup_size(64)
 fn froths(@builtin(global_invocation_id) id: vec3u) {
-  if (id.x >= ${FOAM_N}u) { return; }
+  if (id.x >= POOL) { return; }
   var f = foam[id.x];
   if (f.life <= 0.0) { return; }
   let dt = u.time.x;
   let hi = vec3f(u.dim.xyz) - 1.0;
+  let luck = hash(id.x * 7919u + 3u);
+  let up = -down() / max(length(down()), 1.0);
   var r = 0.0;
   if (f.pos.y < f32(u.dim.y) - 1.7) { r = rho(f.pos); }
   if (r < 0.28) {
-    f.vel += u.grav.xyz * vec3f(1.0, 1.0, 0.0) * dt;
+    /* in the air it is a drop */
+    f.vel += down() * dt;
     f.vel *= exp(-dt * 0.7);
-    f.life -= dt * 0.7;
+    f.life = min(f.life, 1.0) - dt * (0.5 + 0.7 * luck);
   } else {
     let g = grid(f.pos).now;
-    /* under water it is a bubble and wants up */
-    let up = -u.grav.xyz / max(u.grav.z, 1.0) * vec3f(1.0, 1.0, 0.0) * (7.0 + 5.0 * f.size) / u.rip.z * smoothstep(0.55, 0.9, r);
-    f.vel = mix(f.vel, g + up, 1.0 - exp(-dt * 14.0));
-    f.life -= dt * mix(0.95, 0.55, smoothstep(0.6, 0.95, r));
+    let px = f.size * 2.5;
+    /* under water it is a bubble and wants up, all but the finest at one speed,
+       the small round ones on a wobbly line. Just under the surface it stops */
+    let rise = min(100.0, 200.0 * px) * (1.0 + 0.05 * max(px - 2.0, 0.0)) / u.size.z * clamp((r - 0.5) * 2.9, -0.5, 1.0);
+    let a = u.time.y * (7.0 + 4.0 * luck) + luck * 40.0;
+    let sway = 0.15 * smoothstep(0.7, 1.1, px) * (1.0 - smoothstep(2.0, 3.0, px));
+    let want = up * rise + vec3f(up.y * sin(a), -up.x * sin(a), cos(a)) * (rise * sway);
+    /* what a landing drives down has the run of the water that brought it */
+    let sinks = -dot(f.vel - g, up) * u.size.z;
+    if (rho(f.pos + up * 1.3) < 0.45) {
+      /* spray that lands is gone. What came up lies there a while and bursts */
+      if (sinks > 90.0) { f.life *= step(1.0, f.life); }
+      else { f.life = min(f.life, 1.0) - dt / (0.3 + 2.7 * luck * luck); }
+    } else if (px < 0.55) { f.life -= dt * 0.6; }
+    f.vel = mix(f.vel, g + want, 1.0 - exp(-dt * mix(14.0, 3.5, smoothstep(60.0, 200.0, sinks))));
   }
   f.pos += f.vel * dt;
+  /* round a box and not through it */
+  let ci = clamp(vec2i(f.pos.xy), vec2i(0), vec2i(u.dim.xy) - 1);
+  var mask = solid[u32(ci.x) + u.dim.x * u32(ci.y)].mask;
+  if (f.pos.z < f32(u.dim.w) + 1.0) {
+    for (var n = 0; n < 3 && mask != 0u; n++) {
+      let b = u.bod[firstTrailingBit(mask)];
+      mask &= mask - 1u;
+      let d = sd(b, f.pos.xy) - 0.1;
+      if (d >= 0.0) { continue; }
+      let e = 0.05;
+      let nn = vec2f(sd(b, f.pos.xy + vec2f(e, 0.0)) - sd(b, f.pos.xy - vec2f(e, 0.0)),
+                     sd(b, f.pos.xy + vec2f(0.0, e)) - sd(b, f.pos.xy - vec2f(0.0, e)));
+      f.pos = vec3f(f.pos.xy - nn / max(length(nn), 1e-4) * d, f.pos.z);
+    }
+  }
   if (f.pos.x < 1.05 || f.pos.x > hi.x - 0.05) { f.vel.x *= -0.4; }
   f.pos = clamp(f.pos, vec3f(1.05), vec3f(hi.x - 0.05, 400.0, hi.z - 0.05));
   foam[id.x] = f;
@@ -591,7 +772,8 @@ fn look(@builtin(global_invocation_id) id: vec3u) {
     let wy = select(1.0 - fy, fy, j == 1);
     for (var k = 1; k < i32(u.dim.z) - 1; k++) {
       let c = I(vec3i(i32(id.x) + 1, yy, k));
-      let d = min(dens[c], 1.0);
+      /* a jet too: it knocks things about */
+      let d = min(dens[c] + f32(atomicLoad(&ga[c * 8u + 7u])) / FX, 1.0);
       let v = 0.5 * (vel[c].xy + vec2f(vel[c + 1u].x, vel[c + u.dim.x].y));
       s += vec4f(d, v * d, geo[c].w) * wy;
       ww += wy * d;
@@ -616,7 +798,8 @@ fn vclear(@builtin(global_invocation_id) id: vec3u) {
 fn splat(@builtin(global_invocation_id) id: vec3u) {
   if (id.x >= atomicLoad(&cnt[0])) { return; }
   let p = parts[id.x];
-  if (p.vol <= 0.0 || p.pos.y > f32(u.dim.y) - 1.2) { return; }
+  /* what flies is drawn as strips and drops */
+  if (p.vol <= 0.0 || flies(p) || p.pos.y > f32(u.dim.y) - 1.2) { return; }
   let x = (p.pos - 1.0) * 2.0 - 0.5;
   let b = floor(x); let f = x - b; let i = vec3i(b);
   for (var n = 0; n < 8; n++) {
@@ -654,36 +837,68 @@ fn blur2(@builtin(global_invocation_id) id: vec3u) {
     let w = f32((2 - abs(i)) * (2 - abs(j)) * (2 - abs(k)));
     s += w * vb[V(p + vec3i(i, j, k))];
   } } }
+  /* a floor that is only wet is a film, and is drawn as one: here it would be
+     a row of hollow caps */
+  if (p.y < 2) {
+    let over_ = min(f32(atomicLoad(&va[V(vec3i(p.x, 2, p.z))])) + f32(atomicLoad(&va[V(vec3i(p.x, 3, p.z))])), 4096.0) / 4096.0;
+    s *= mix(0.4, 1.0, smoothstep(0.02, 0.3, over_));
+  }
   let c = I(vec3i(id / 2u) + 1);
   let v = vel[c].xyz * u.size.z;
   textureStore(vout, p, vec4f(s / 64.0, v));
 }
 
-/** Height of the water over each column, px from the floor. */
-@compute @workgroup_size(64)
-fn skyline(@builtin(global_invocation_id) id: vec3u) {
-  if (id.x >= u.vdim.x) { return; }
-  var y = 0.0;
-  for (var j = 0; j < i32(u.vdim.y); j++) {
-    var s = 0.0;
-    /* along the glass, where no box ever interrupts it */
-    for (var k = i32(u.vdim.z) - 3; k < i32(u.vdim.z); k++) { s += vb[V(vec3i(i32(id.x), j, k))]; }
-    s /= 3.0;
-    if (s < 0.3) { break; }
-    y = f32(j) + min(s, 1.0);
+/** How deep every half cell lies, against gravity and along the glass, where no
+ * box ever interrupts it. px, and less than 0 above the water. */
+@compute @workgroup_size(8, 8)
+fn plumb(@builtin(global_invocation_id) id: vec3u) {
+  if (id.x >= u.vdim.x || id.y >= u.vdim.y) { return; }
+  let n = vec3f(u.vdim.xyz);
+  let top = n.xy - 0.5;
+  var p = vec2f(id.xy) + 0.5;
+  var was = textureSampleLevel(vin, smp, vec3f(p, n.z - 1.0) / n, 0.0).x;
+  let wet_ = was > ISO;
+  /* out through the top from in the water, down onto it from above */
+  let way = select(-u.up.xy, 2.0 * u.up.xy, wet_);
+  var d = 0.0;
+  for (var i = select(12, 128, wet_); i > 0; i--) {
+    /* a wall in the way is not the surface: slide up along it */
+    let q = clamp(p + way, vec2f(0.5), top);
+    let on = abs(dot(q - p, u.up.xy));
+    if (on < 0.02) { break; }
+    let r = textureSampleLevel(vin, smp, vec3f(q, n.z - 1.0) / n, 0.0).x;
+    if ((r > ISO) != wet_) { d += on * (was - ISO) / (was - r); break; }
+    d += on;
+    was = r;
+    p = q;
   }
-  surf[id.x] = mix(surf[id.x], y * u.size.z * 0.5, 0.25);
+  plumbed[id.x + u.vdim.x * id.y] = select(-d, d, wet_) * u.size.z * 0.5;
 }
-
-/** The same line with the grain ironed out, in the second half. */
-@compute @workgroup_size(64)
-fn iron(@builtin(global_invocation_id) id: vec3u) {
-  if (id.x >= u.vdim.x) { return; }
+fn sounded(p: vec2f) -> f32 {
+  let x = clamp(p, vec2f(0.0), vec2f(u.vdim.xy) - 1.001);
+  let b = vec2u(x); let f = fract(x);
+  let c = b.x + u.vdim.x * b.y;
+  return mix(mix(plumbed[c], plumbed[c + 1u], f.x), mix(plumbed[c + u.vdim.x], plumbed[c + u.vdim.x + 1u], f.x), f.y);
+}
+/** The same with the grain ironed out along the surface, a little late, and its
+ * slope. */
+@compute @workgroup_size(8, 8)
+fn fathom(@builtin(global_invocation_id) id: vec3u) {
+  if (id.x >= u.vdim.x || id.y >= u.vdim.y) { return; }
+  let p = vec2f(id.xy);
+  let up = u.up.xy;
+  let side = vec2f(up.y, -up.x);
   var s = 0.0;
+  var across = 0.0;
   for (var k = -4; k <= 4; k++) {
-    s += (5.0 - abs(f32(k))) * surf[clamp(i32(id.x) + k, 0, i32(u.vdim.x) - 1)];
+    let r = sounded(p + side * f32(k));
+    s += (5.0 - abs(f32(k))) * r;
+    across += f32(k) * r;
   }
-  surf[id.x + u.vdim.x] = s / 25.0;
+  let g = side * across / 60.0 + up * (sounded(p + up) - sounded(p - up)) * 0.5;
+  let c = id.x + u.vdim.x * id.y;
+  fathoms[c] = mix(fathoms[c], vec4f(s / 25.0, vec2f(g.x, -g.y) / (u.size.z * 0.5), 0.0), 0.25);
+  textureStore(deepOut, vec2i(id.xy), fathoms[c]);
 }
 
 /** The least and the most water a ray through this patch of screen can meet.
@@ -710,6 +925,8 @@ fn cull(@builtin(global_invocation_id) id: vec3u) {
   if (id.x >= atomicLoad(&cnt[0])) { return; }
   let p = parts[id.x];
   if (p.vol <= 0.0) { return; }
+  /* a jet that hangs together is drawn as a strip, in volume-strand.ts */
+  if (p.vol < 0.95 && p.air > 0.0 && tied(id.x)) { return; }
   let t = (p.pos - 1.0) * 2.0 / vec3f(u.vdim.xyz);
   var r = 0.0;
   if (t.y < 1.0) { r = textureSampleLevel(vin, smp, t, 0.0).x; }
@@ -758,9 +975,9 @@ fn cull(@builtin(global_invocation_id) id: vec3u) {
       let side = abs(l) - b.a.zw;
       let flat_ = 1.0 - smoothstep(0.65, 1.2, s);
       let lie = select(vec2f(0.0, 1.0), vec2f(1.0, 0.0), side.y > side.x);
-      let t = vec2f(b.b.x * lie.x - b.b.y * lie.y, b.b.y * lie.x + b.b.x * lie.y);
+      let t = vec2f(b.b.x * lie.x + b.b.y * lie.y, b.b.x * lie.y - b.b.y * lie.x);
       let up = select(vec2f(sign(l.x), 0.0), vec2f(0.0, sign(l.y)), side.y > side.x);
-      let nn = vec2f(b.b.x * up.x - b.b.y * up.y, b.b.y * up.x + b.b.x * up.y);
+      let nn = vec2f(b.b.x * up.x + b.b.y * up.y, b.b.x * up.y - b.b.y * up.x);
       /* thicker here than there, or it is a glass rod; and thinner down a side */
       let swell = 0.5 + 0.5 * sin(dot(l, lie) * u.size.z * 0.055 + 2.0 * sin(dot(l, lie) * u.size.z * 0.021));
       let thin = (1.5 + 1.5 * swell + 0.6 * hash(id.x + 9u) + 1.6 * smoothstep(0.4, 1.0, s)) * mix(0.62, 1.0, lie.x);
@@ -772,8 +989,18 @@ fn cull(@builtin(global_invocation_id) id: vec3u) {
       break;
     }
   }
-  drops[at] = D(vec4f((c.x - 1.0) * u.size.z, u.size.y - (c.y - 1.0) * u.size.z, (c.z - 1.0) * u.size.z, rad),
-                vec4f(ax.x * u.size.z, -ax.y * u.size.z, w, p.air));
+  /* and what lies on the floor is one too, with the floor a little from above */
+  if (p.air <= 0.0 && p.pos.y < 4.5) {
+    let low = 1.0 - smoothstep(1.6, 3.0, p.pos.y);
+    let flat_ = 1.0 - smoothstep(3.0, 4.5, p.pos.y);
+    let x = p.pos.x * u.size.z;
+    let thin = 2.6 + 0.9 * sin(x * 0.031 + 2.0 * sin(x * 0.012)) + 0.5 * hash(id.x + 9u);
+    rad = mix(rad, thin, flat_);
+    ax = mix(ax, vec2f((10.0 + 6.0 * hash(id.x + 5u)) / u.size.z, 0.0), flat_);
+    c = vec3f(c.x, mix(c.y, 1.0 + thin * 0.8 / u.size.z, low), mix(c.z, u.cam.y / u.size.z + 1.0, 0.6 * low));
+  }
+  drops[at] = Drop(vec4f((c.x - 1.0) * u.size.z, u.size.y - (c.y - 1.0) * u.size.z, (c.z - 1.0) * u.size.z, rad),
+                vec4f(ax.x * u.size.z, -ax.y * u.size.z, w, abs(p.air)));
 }
 
 /* ---- ripples: a fine skin of waves the light is bent through ---- */
@@ -821,4 +1048,7 @@ fn ripC(@builtin(global_invocation_id) id: vec3u) {
   }
   textureStore(ripOut, vec2i(x, z), vec4f(g + a, ripH[R(x, z)], abs(ripV[R(x, z)])));
 }
+
+/* ---- the small waves on the surface itself ---- */
+${SHEET}
 `;

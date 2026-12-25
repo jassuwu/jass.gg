@@ -48,6 +48,9 @@ export interface Crier extends Painter {
   readonly still: boolean;
   /** Advances the crying; refills `emits` and `blobs` for this step. */
   step(dt: number, env: CryEnv): void;
+  /** Somebody shook it, `hard` 0 … 1. The tears come harder for a few seconds,
+   * and the act goes on from where it was: no line of it is skipped or held up. */
+  jolt(hard: number): void;
   /** Its water is leaving. Whatever it was doing, it stops within a third of
    * a second, startled, and stays quiet. */
   hush(): void;
@@ -56,6 +59,10 @@ export interface Crier extends Painter {
   coda(): void;
   destroy(): void;
 }
+
+/** How long a shake is felt, s, and how much louder the crying is for it. */
+const PANG_S = 3.2;
+const PANG = 0.7;
 
 /** What `env.rate` is measured over: a full tank is this many seconds of it,
  * however long the score takes to cry them. */
@@ -160,6 +167,8 @@ export function createCrier(node: Text, at: number, seed = 404): Crier {
   let sniff = 0; /* seconds of breath left to hold */
   let sniffAmp = 0;
   let quiver = 0;
+  let pang = 0; /* seconds of being shaken up left */
+  let pangAmp = 0;
 
   const px = new Spring(38, 0.5);
   const py = new Spring(42, 0.42);
@@ -252,11 +261,33 @@ export function createCrier(node: Text, at: number, seed = 404): Crier {
     for (const d of tears) d.ebb();
   };
 
+  /** The flow, with what a shake adds to it. Before the fountains it runs down
+   * the cheeks between the tears; between two wails it still breathes in. */
+  const shaken = (dt: number): void => {
+    if (pang <= 0) return;
+    pang -= dt;
+    const on = smooth(PANG_S, PANG_S - 0.15, pang) * smooth(0, 1.4, pang);
+    const k = PANG * pangAmp * on * (1 + 0.3 * shake(t * 7 + 40));
+    if (t >= WAIL) {
+      flow.l *= 1 + k;
+      flow.r *= 1 + k;
+    } else if (t > 0.3) {
+      flow.l += k * (0.8 + 0.5 * sway(t * 2.2));
+      flow.r += k * (0.8 - 0.5 * sway(t * 2.2));
+    }
+  };
+
   return {
     emits,
     blobs,
     middle,
     hush,
+    jolt(hard) {
+      if (tail) return;
+      /* the second one doesn't start it over, it keeps it going */
+      pangAmp = pang > 0 ? Math.max(pangAmp, hard) : hard;
+      pang = pang > 0 ? Math.max(pang, PANG_S - 0.15) : PANG_S;
+    },
     coda() {
       if (tail === CODA) return;
       follow(CODA);
@@ -291,6 +322,7 @@ export function createCrier(node: Text, at: number, seed = 404): Crier {
         while (next < score.acts.length && score.acts[next].t <= t)
           act(score.acts[next++]);
         score.flow(t, flow);
+        shaken(dt);
         /* keep to the schedule: cry harder when behind, softer when ahead */
         plan += ((flow.l + flow.r) * unit * dt) / RISE_S;
         const want = Math.max(0.6, Math.min(1.7, 1 + 4 * (plan - env.full)));

@@ -1,7 +1,7 @@
 /**
- * THE FLOOD (ticket 23), the director. One clock drives the crying, the loose
- * things and the fluid. This file is that clock, the hand in the water, the
- * order of the acts, and the way out.
+ * THE FLOOD, the director. One clock drives the crying, the loose things and
+ * the fluid. This file is that clock, the hand in the water, the order of the
+ * acts, and the way out.
  *
  * The acts: it rises, somebody pulls the plug (or presses Escape), it drains,
  * everything finds its way home, one last tear, and the page is the page
@@ -12,12 +12,14 @@ import { createCrier } from "./cry";
 import { createPlug } from "./plug";
 import { createStage, EMOJI, type Painter } from "./stage";
 import { createSway } from "./sway";
+import { pageAngle } from "../water-404-sensors";
 import { createWatch } from "../water-404-watch";
 import {
   sampleView,
   surfaceAt,
   type CreateEngine,
   type FrameInput,
+  type Quarter,
   type Stir,
 } from "./types";
 
@@ -29,6 +31,9 @@ const RISE_S = 85;
 /** Once the face has cried itself out, water nobody touches for this long
  * stands still, seconds. */
 const BORED = 60;
+/** Leaning further than this, the bottom of the screen is no floor and the top
+ * no surface, as a cosine. */
+const LEVEL = 0.96;
 /** No display is slower than this, seconds a frame. The machine is. */
 const CRAWL = 1 / 24;
 
@@ -131,19 +136,23 @@ export async function start(
       crier.paint(ctx);
     },
   };
-  const measure = (): void => {
+  const measure = (quarter: Quarter = 0): void => {
     stage.measure(w, h, Math.min(dpr, 1.5));
-    bodies.measure();
+    bodies.measure(quarter);
   };
   measure();
 
   const stirs: Stir[] = [];
+  const kick = { x: 0, y: 0, z: 0 };
   let tier = 0;
   let drawn = false;
   const input: FrameInput = {
     dt: 0,
     gx: 0,
     gy: GRAVITY,
+    gz: 0,
+    kick,
+    loose: false,
     bodies: bodies.list,
     emits: [],
     blobs: [],
@@ -157,35 +166,49 @@ export async function start(
 
   const target = (): number => w * h * RISE;
 
+  /** How the page was turned on the phone when the tank was last measured. */
+  let angle = pageAngle();
+
   const step = (dt: number): void => {
     if (dt > 0) {
       const [cx, cy] = crier.middle;
       sampleView(engine.view, cx, cy, s3);
+      const level = input.gy > LEVEL * Math.hypot(input.gx, input.gy, input.gz);
       crier.step(dt, {
         w,
-        h,
+        /* it reckons by the depth of the water whether it is under. That only
+           holds while the water lies at the bottom */
+        h: level ? h : h * 4,
         full: Math.min(1, engine.wet / target()),
         rate: target() / RISE_S,
         drowned: s3[0] > 0.5,
         surface: surfaceAt(engine.view, cx, h),
       });
-      sway.step(dt, { w, h, view: engine.view, stirs });
-      input.gx = sway.gx;
-      input.gy = sway.gy;
+      const full = engine.wet / (w * h);
+      sway.step(dt, { w, h, angle, full, open: act !== "rising" });
+      const [gx, gy, gz] = sway.g;
+      Object.assign(input, { gx, gy, gz });
+      [kick.x, kick.y, kick.z] = sway.kick;
+      input.loose = sway.loose;
+      if (sway.jolt) crier.jolt(sway.jolt);
       const depth = engine.wet / w;
       bodies.step(dt, {
         w,
         h,
-        gx: input.gx,
-        gy: input.gy,
+        gx,
+        gy,
+        gz,
+        kick,
+        rough: sway.rough,
         view: engine.view,
         ring: plug.ring,
       });
       plug.step(dt, {
         w,
         h,
-        gx: input.gx,
-        gy: input.gy,
+        gx,
+        gy,
+        kick,
         view: engine.view,
         depth,
       });
@@ -307,7 +330,7 @@ export async function start(
   let raf = 0;
   let last = 0;
   /* Shed looks, never frames, and judge "slow" against this display's own
-     cadence: a 30Hz screen is not a slow machine (audit, aug 22). */
+     cadence: a 30Hz screen is not a slow machine. */
   const sample: number[] = [];
   let slowAt = 0;
   let slow = 0;
@@ -369,22 +392,41 @@ export async function start(
   const watch = createWatch(play, pause);
 
   let resizeTimer = 0;
+  /** Looks again at a page that has turned and hasn't changed shape yet. */
+  let looks = 0;
+  const refit = (): void => {
+    if (!innerWidth || !innerHeight) return; /* on its way somewhere */
+    const to = pageAngle();
+    const quarter = (((((to - angle) / 90) % 4) + 4) % 4) as Quarter;
+    const same = innerWidth > innerHeight === w > h;
+    if (quarter % 2 && same && looks++ < 6) {
+      resizeTimer = window.setTimeout(refit, 60);
+      return;
+    }
+    looks = 0;
+    const turned = quarter % 2 && same ? 0 : quarter;
+    angle = to;
+    w = innerWidth;
+    h = innerHeight;
+    dpr = Math.min(devicePixelRatio || 1, 2);
+    /* the things first: the water is poured in around them */
+    measure(turned);
+    engine.resize(w, h, dpr, turned);
+    calm();
+  };
   const onResize = (): void => {
     clearTimeout(resizeTimer);
-    resizeTimer = window.setTimeout(() => {
-      if (!innerWidth || !innerHeight) return; /* on its way somewhere */
-      w = innerWidth;
-      h = innerHeight;
-      dpr = Math.min(devicePixelRatio || 1, 2);
-      /* the things first: the water is poured in around them */
-      measure();
-      engine.resize(w, h, dpr);
-      calm();
-    }, 200);
+    /* A window dragged by its corner is waited for. A page that turned is
+       not: until the tank has followed it, everything hangs the wrong way. */
+    resizeTimer = window.setTimeout(refit, pageAngle() === angle ? 200 : 60);
   };
   addEventListener("resize", onResize);
+  /* from one side straight to the other the window keeps its size */
+  const { orientation } = screen;
+  orientation?.addEventListener("change", onResize);
   const scheme = matchMedia("(prefers-color-scheme: dark)");
-  scheme.addEventListener("change", measure);
+  const onScheme = (): void => measure();
+  scheme.addEventListener("change", onScheme);
 
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   const drain = (): void => {
@@ -403,6 +445,7 @@ export async function start(
     clearTimeout(resizeTimer);
     watch.destroy();
     removeEventListener("resize", onResize);
+    orientation?.removeEventListener("change", onResize);
     removeEventListener("pointermove", onMove);
     removeEventListener("pointerdown", onDown);
     removeEventListener("pointerup", onUp);
@@ -411,7 +454,7 @@ export async function start(
     removeEventListener("keydown", onKey);
     root.style.touchAction = touch;
     if (!root.getAttribute("style")) root.removeAttribute("style");
-    scheme.removeEventListener("change", measure);
+    scheme.removeEventListener("change", onScheme);
     reduced.removeEventListener("change", drain);
     crier.destroy();
     bodies.destroy();

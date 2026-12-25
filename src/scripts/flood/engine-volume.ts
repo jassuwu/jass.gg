@@ -1,29 +1,23 @@
 /**
  * THE FLOOD, volume engine: the viewport as a shallow tank of real 3D water.
  * This file owns the device, the buffers and the order of the passes; the
- * liquid is in volume-sim.ts and the light is in volume-draw.ts.
+ * liquid is in volume-sim.ts and the picture is volume-paint.ts.
  */
+import { BUF, compile, HALF, TEX, type Water } from "./volume-kit";
+import { createPaint } from "./volume-paint";
 import {
-  CAUSTIC,
-  COMPOSITE,
-  DROPS,
-  HAZE,
-  MARCH,
-  MELT,
-  SHAFT,
-  MESH_X,
-  MESH_Z,
-} from "./volume-draw";
-import {
-  FOAM_N,
   MAX_BODIES,
   MAX_DROPS,
   MAX_SPAWN,
   MAX_STIRS,
+  POOL,
   RIP_X,
   RIP_Z,
   SIM,
 } from "./volume-sim";
+import { SHEET_X, SHEET_Z, SKIN_X, SKIN_Z, skinSize } from "./volume-skin";
+import { createStrands, KNOTS, STRAND } from "./volume-strand";
+import { turnTank } from "./volume-turn";
 import type {
   Body,
   CreateEngine,
@@ -33,24 +27,6 @@ import type {
   FrameInput,
 } from "./types";
 
-/* The flags the spec fixes. TypeScript's own DOM types know the WebGPU
-   interfaces but not these globals. */
-const BUF = {
-  MAP_READ: 1,
-  COPY_SRC: 4,
-  COPY_DST: 8,
-  INDEX: 16,
-  UNIFORM: 64,
-  STORAGE: 128,
-  INDIRECT: 256,
-  QUERY_RESOLVE: 512,
-} as const;
-const TEX = {
-  COPY_DST: 2,
-  TEXTURE_BINDING: 4,
-  STORAGE_BINDING: 8,
-  RENDER_ATTACHMENT: 16,
-} as const;
 const MAP_READ = 1;
 
 /** Particles the fullest tank may need. Everything scales to meet it. */
@@ -59,7 +35,9 @@ const BUDGET = 170000;
 const FULLEST = 0.9;
 /** Camera tilt: px of screen per px of depth. */
 const TILT = 0.3;
-const FLOATS = 40 + MAX_BODIES * 12 + MAX_STIRS * 8;
+/** Floats in `U` before the boxes, and in all of it. */
+const HEAD = 56;
+const FLOATS = HEAD + MAX_BODIES * 12 + MAX_STIRS * 8;
 const STAGING = 4;
 
 interface Dims {
@@ -132,9 +110,6 @@ async function build(
   timing: boolean,
 ): Promise<Engine | null> {
   const canvas = document.createElement("canvas");
-  const ctx = canvas.getContext("webgpu") as GPUCanvasContext | null;
-  if (!ctx) return null;
-  const format = navigator.gpu.getPreferredCanvasFormat();
   let gone = false;
   void device.lost.then(() => {
     if (!gone) onLost(false);
@@ -151,23 +126,16 @@ async function build(
   let h = h0;
   let dpr = dpr0;
   let d = size(w, h);
+  /** Only something you hold can be turned over. */
+  const turns = matchMedia("(pointer: coarse)").matches;
+  const pool = turns ? POOL.phone : POOL.desk;
 
-  const compile = async (code: string): Promise<GPUShaderModule | null> => {
-    const m = device.createShaderModule({ code });
-    const info = await m.getCompilationInfo();
-    const bad = info.messages.filter((x) => x.type === "error");
-    for (const x of bad)
-      console.warn(
-        `flood/volume wgsl ${x.lineNum}: ${x.message}\n${code.split("\n")[x.lineNum - 1]}`,
-      );
-    return bad.length ? null : m;
-  };
-  const [mSim, mMarch, mCau, mMelt, mHaze, mShaft, mDrop, mComp] =
-    await Promise.all(
-      [SIM, MARCH, CAUSTIC, MELT, HAZE, SHAFT, DROPS, COMPOSITE].map(compile),
-    );
-  if (!mSim || !mMarch || !mCau || !mMelt) return null;
-  if (!mHaze || !mShaft || !mDrop || !mComp) return null;
+  const [mSim, paint, strands] = await Promise.all([
+    compile(device, `${SIM}\n${STRAND}\nconst POOL = ${pool}u;`),
+    createPaint(device, canvas),
+    createStrands(device),
+  ]);
+  if (!mSim || !paint || !strands) return null;
 
   /* ---- pipelines ---- */
 
@@ -176,30 +144,6 @@ async function build(
       label: entryPoint,
       layout: "auto",
       compute: { module: mSim, entryPoint, constants },
-    });
-  const HALF: GPUTextureFormat = "rgba16float";
-  const LUM: GPUTextureFormat = "r16float";
-  const add: GPUBlendState = {
-    color: { srcFactor: "one", dstFactor: "one" },
-    alpha: { srcFactor: "one", dstFactor: "one" },
-  };
-  const over: GPUBlendState = {
-    color: { srcFactor: "src-alpha", dstFactor: "one-minus-src-alpha" },
-    alpha: { srcFactor: "one", dstFactor: "zero" },
-  };
-  const draw = (
-    module: GPUShaderModule,
-    vs: string,
-    fs: string,
-    targets: GPUColorTargetState[],
-    count = 1,
-  ) =>
-    device.createRenderPipelineAsync({
-      label: fs,
-      layout: "auto",
-      vertex: { module, entryPoint: vs },
-      fragment: { module, entryPoint: fs, targets },
-      multisample: { count },
     });
 
   /** Entry point → the bindings it touches. */
@@ -218,19 +162,27 @@ async function build(
     black: [0, 6, 7, 8],
     project: [0, 4, 6, 7, 8],
     g2p: [0, 1, 2, 4, 5, 9, 11, 16, 20],
-    froths: [0, 4, 5, 11, 20],
-    look: [0, 4, 6, 15, 20],
+    froths: [0, 4, 5, 9, 11, 20],
+    look: [0, 3, 4, 6, 15, 20],
     vclear: [0, 12],
     splat: [0, 1, 2, 12],
     blur1: [0, 9, 12, 13],
-    blur2: [0, 4, 13, 14],
-    skyline: [0, 13, 23],
-    iron: [0, 23],
+    blur2: [0, 4, 12, 13, 14],
+    plumb: [0, 25, 26, 28],
+    fathom: [0, 28, 29, 30],
     scout: [0, 13, 27],
-    cull: [0, 1, 2, 9, 22, 25, 26],
+    root: [0, 2, 35],
+    strand: [0, 1, 35],
+    knit: [35],
+    cull: [0, 1, 2, 9, 22, 25, 26, 35],
     ripA: [16, 17, 18],
     ripB: [16, 17, 18],
     ripC: [0, 17, 18, 19],
+    top: [0, 25, 26, 31],
+    shore: [0, 9, 16, 31, 32, 33],
+    waveA: [0, 32, 33],
+    waveB: [0, 32, 33],
+    waveC: [0, 16, 31, 32, 33, 34],
   };
   const names = Object.keys(uses);
   const made = await Promise.all(
@@ -242,17 +194,6 @@ async function build(
   );
   const pipe: Record<string, GPUComputePipeline> = {};
   names.forEach((n, i) => (pipe[n] = made[i]));
-  const [rMarch, rCau, rMelt, rHaze, rShaft, rDrop, rFroth, rComp] =
-    await Promise.all([
-      draw(mMarch, "full", "march", [{ format: HALF }, { format: HALF }]),
-      draw(mCau, "throw_", "light", [{ format: LUM, blend: add }], 4),
-      draw(mMelt, "full", "melt", [{ format: LUM, blend: over }]),
-      draw(mHaze, "full", "haze", [{ format: LUM }]),
-      draw(mShaft, "full", "shaft", [{ format: LUM }]),
-      draw(mDrop, "drop", "dab", [{ format: HALF, blend: add }]),
-      draw(mDrop, "froth", "dab", [{ format: HALF, blend: add }]),
-      draw(mComp, "full", "paint", [{ format }]),
-    ]);
 
   /* ---- memory ---- */
 
@@ -265,13 +206,14 @@ async function build(
   });
 
   const uni = buf(FLOATS * 4, BUF.UNIFORM | BUF.COPY_DST);
-  const cnt = buf(16, ST | BUF.COPY_DST | BUF.COPY_SRC);
+  const cnt = buf(32, ST | BUF.COPY_DST | BUF.COPY_SRC);
   const args = buf(48, ST | BUF.INDIRECT);
   const spawns = buf(MAX_SPAWN * 32, ST | BUF.COPY_DST);
-  const foam = buf(FOAM_N * 32, ST | BUF.COPY_DST);
+  const foam = buf(pool * 32, ST | BUF.COPY_DST);
   const drops = buf(MAX_DROPS * 32, ST);
   const blobs = buf(64 * 32, ST | BUF.COPY_DST);
-  const imp = buf(RIP_X * RIP_Z * 4, ST);
+  /* hits on the ripples, then hits on the small waves: `dimple` says where */
+  const imp = buf((RIP_X * RIP_Z + SKIN_X * SKIN_Z) * 4, ST);
   const ripH = buf(RIP_X * RIP_Z * 4, ST);
   const ripV = buf(RIP_X * RIP_Z * 4, ST);
   const ripT = device.createTexture({
@@ -279,16 +221,9 @@ async function build(
     format: HALF,
     usage: TEX.STORAGE_BINDING | TEX.TEXTURE_BINDING,
   });
-  const idx = new Uint32Array(MESH_X * MESH_Z * 6);
-  for (let j = 0, k = 0; j < MESH_Z; j++)
-    for (let i = 0; i < MESH_X; i++) {
-      const a = j * (MESH_X + 1) + i;
-      const c = a + MESH_X + 1;
-      idx.set([a, a + 1, c, a + 1, c + 1, c], k);
-      k += 6;
-    }
-  const mesh = buf(idx.byteLength, BUF.INDEX | BUF.COPY_DST);
-  device.queue.writeBuffer(mesh, 0, idx);
+
+  const skH = buf(SHEET_X * SHEET_Z * 4, ST | BUF.COPY_DST);
+  const skV = buf(SHEET_X * SHEET_Z * 8, ST | BUF.COPY_DST);
 
   /** What depends on the cell size and the viewport. */
   const hold = () => {
@@ -298,6 +233,7 @@ async function build(
     const vz = (d.gz - 2) * 2;
     const rows = Math.ceil(h / d.dx);
     const cols = d.gx - 2;
+    const sheet = skinSize(w, h, d.depth, turns);
     return {
       cells,
       vx,
@@ -305,6 +241,7 @@ async function build(
       vz,
       rows,
       cols,
+      sheet,
       ga: buf(cells * 32, ST),
       vel: buf(cells * 16, ST),
       old: buf(cells * 16, ST),
@@ -315,12 +252,27 @@ async function build(
       solid: buf(d.gx * d.gy * 32, ST),
       va: buf(vx * vy * vz * 4, ST),
       vb: buf(vx * vy * vz * 4, ST),
-      surf: buf(vx * 8, ST),
+      plumbed: buf(vx * vy * 4, ST),
+      fathoms: buf(vx * vy * 16, ST),
+      depth: device.createTexture({
+        size: [vx, vy],
+        format: HALF,
+        usage: TEX.STORAGE_BINDING | TEX.TEXTURE_BINDING,
+      }),
       occ: buf(vx * vy * 8, ST),
+      crest: buf(
+        (Math.ceil((sheet.cell * sheet.across * 2) / d.dx) + 1) * vz * 16,
+        ST,
+      ),
       view: buf(cols * rows * 16, ST | BUF.COPY_SRC),
       vol: device.createTexture({
         size: [vx, vy, vz],
         dimension: "3d",
+        format: HALF,
+        usage: TEX.STORAGE_BINDING | TEX.TEXTURE_BINDING,
+      }),
+      skin: device.createTexture({
+        size: [sheet.across, sheet.deep],
         format: HALF,
         usage: TEX.STORAGE_BINDING | TEX.TEXTURE_BINDING,
       }),
@@ -346,12 +298,16 @@ async function build(
       m.solid,
       m.va,
       m.vb,
-      m.surf,
+      m.plumbed,
+      m.fathoms,
       m.occ,
+      m.crest,
       m.view,
     ])
       b.destroy();
     m.vol.destroy();
+    m.skin.destroy();
+    m.depth.destroy();
     for (const s of m.staging) s.b.destroy();
   };
 
@@ -363,63 +319,15 @@ async function build(
   let spare: GPUBuffer | null = null;
   let mem = hold();
 
-  const target = (tw: number, th: number, f: GPUTextureFormat, extra = 0) =>
-    device.createTexture({
-      size: [Math.max(1, Math.round(tw)), Math.max(1, Math.round(th))],
-      format: f,
-      usage: TEX.RENDER_ATTACHMENT | TEX.TEXTURE_BINDING | extra,
-    });
   let tier = 0;
-  /** Scale k, but never more than this many pixels in all. */
-  const fit = (k: number, most: number): number =>
-    Math.min(k, Math.sqrt(most / (w * h)));
-  const targets = () => {
-    const soft = fit([1, 1, 0.75, 0.6][tier], 1.7e6);
-    /* the drops are a smooth field cut at a height: the cut is made at full
-       sharpness later, the field itself need not be */
-    const fine = fit([Math.min(dpr, 1.4), 1.2, 1, 0.8][tier], 6e6);
-    return {
-      a: target(w * soft, h * soft, HALF),
-      b: target(w * soft, h * soft, HALF),
-      c: target(w * soft, h * soft, LUM),
-      d: target(w * fine, h * fine, HALF),
-      e: target(w / 6, h / 6, LUM),
-      f: target(w / 6, h / 6, LUM),
-      g: target(w * soft, h * soft, LUM),
-      /* folds of light are thinner than a pixel: without this they dot */
-      m: device.createTexture({
-        size: [Math.round(w * soft), Math.round(h * soft)],
-        format: LUM,
-        sampleCount: 4,
-        usage: TEX.RENDER_ATTACHMENT,
-      }),
-    };
-  };
-  const hang = (): void => {
-    const k = fit([dpr, Math.min(dpr, 1.5), Math.min(dpr, 1.25), 1][tier], 6e6);
-    canvas.width = Math.round(w * k);
-    canvas.height = Math.round(h * k);
-    ctx.configure({ device, format, alphaMode: "premultiplied" });
-  };
-  hang();
-  let tex = targets();
-  let unlit = true;
+  paint.size(w, h, dpr, tier);
   let rough = 0;
+  let slaps = 0;
   let beaten = 0;
-  let pageT: GPUTexture | null = null;
 
   /* ---- bind groups, made once per set of buffers ---- */
 
   const binds: Record<string, GPUBindGroup> = {};
-  let gMarch: GPUBindGroup;
-  let gCau: GPUBindGroup;
-  let gMelt: GPUBindGroup;
-  let gHaze: GPUBindGroup;
-  let gShaft: GPUBindGroup;
-  let gDrop: GPUBindGroup;
-  let gBlob: GPUBindGroup;
-  let gFroth: GPUBindGroup;
-  let gComp: GPUBindGroup | null = null;
   const wire = (): void => {
     const all: Record<number, GPUBindingResource> = {
       0: { buffer: uni },
@@ -445,10 +353,17 @@ async function build(
       20: { buffer: mem.dens },
       21: { buffer: args },
       22: { buffer: drops },
-      23: { buffer: mem.surf },
       25: mem.vol.createView(),
       26: smp,
       27: { buffer: mem.occ },
+      28: { buffer: mem.plumbed },
+      29: { buffer: mem.fathoms },
+      30: mem.depth.createView(),
+      31: { buffer: mem.crest },
+      32: { buffer: skH },
+      33: { buffer: skV },
+      34: mem.skin.createView(),
+      35: { buffer: strands.knots },
     };
     if (spare) all[24] = { buffer: spare };
     for (const n of names) {
@@ -461,70 +376,31 @@ async function build(
         })),
       });
     }
-    const group = (
-      p: GPURenderPipeline,
-      r: [number, GPUBindingResource][],
-    ): GPUBindGroup =>
-      device.createBindGroup({
-        layout: p.getBindGroupLayout(0),
-        entries: r.map(([binding, resource]) => ({ binding, resource })),
-      });
-    gMarch = group(rMarch, [
-      [0, all[0]],
-      [1, all[25]],
-      [2, smp],
-      [3, all[27]],
-    ]);
-    gCau = group(rCau, [
-      [0, all[0]],
-      [1, all[19]],
-      [2, smp],
-    ]);
-    gMelt = group(rMelt, [
-      [0, all[0]],
-      [1, tex.c.createView()],
-      [2, smp],
-      [3, all[19]],
-    ]);
-    gHaze = group(rHaze, [
-      [0, all[0]],
-      [1, tex.g.createView()],
-      [2, smp],
-    ]);
-    gShaft = group(rShaft, [
-      [0, all[0]],
-      [1, tex.e.createView()],
-      [2, smp],
-    ]);
-    gDrop = group(rDrop, [
-      [0, all[0]],
-      [1, all[22]],
-    ]);
-    gBlob = group(rDrop, [
-      [0, all[0]],
-      [1, { buffer: blobs }],
-    ]);
-    gFroth = group(rFroth, [
-      [0, all[0]],
-      [2, all[11]],
-    ]);
-    gComp = pageT
-      ? group(rComp, [
-          [0, all[0]],
-          [1, smp],
-          [2, pageT.createView()],
-          [3, tex.a.createView()],
-          [4, tex.b.createView()],
-          [5, tex.g.createView()],
-          [6, tex.d.createView()],
-          [7, all[19]],
-          [8, all[23]],
-          [9, tex.e.createView()],
-          [10, tex.f.createView()],
-        ])
-      : null;
+    const now: Water = {
+      uni,
+      args,
+      drops,
+      blobs,
+      foam,
+      vol: mem.vol,
+      occ: mem.occ,
+      depth: mem.depth,
+      rip: ripT,
+      skin: mem.skin,
+      streams: strands.draw,
+    };
+    strands.wire(uni, mem.vol, smp);
+    paint.wire(now);
   };
   wire();
+
+  /** No small waves. */
+  const still = (): void => {
+    const enc = device.createCommandEncoder();
+    enc.clearBuffer(skH);
+    enc.clearBuffer(skV);
+    device.queue.submit([enc.finish()]);
+  };
 
   /* ---- the CPU's side of it ---- */
 
@@ -603,6 +479,14 @@ async function build(
           ? Math.PI * e.r * e.r * len
           : (4 / 3) * Math.PI * e.r * e.r * Math.min(e.r, d.depth / 2);
       const vol = Math.max(0.012, Math.min(1, true3 / (n * s * s * s)));
+      if (len > 0 && Math.hypot(e.vx, e.vy) > 160) {
+        /* down to the water, if nothing is in the way */
+        const drop = h - engine.wet / w - e.y0;
+        const down = Math.max(400, gy);
+        const lands =
+          (Math.sqrt(Math.max(0, e.vy * e.vy + 2 * down * drop)) - e.vy) / down;
+        strands.add(e, nFresh, n, lands);
+      }
       const z = d.depth * 0.42;
       for (let i = 0; i < n; i++) {
         const t = len > 0 ? 1 - (i + Math.random()) / n : 0;
@@ -654,16 +538,18 @@ async function build(
   let clock = 0;
   let last: readonly Body[] = [];
   let boxes = 0;
-  /** Cells of water from floor to surface, roughly. */
-  const column = (): number =>
-    Math.max(
-      8,
-      Math.min(d.gy - 2, (1.15 * alive) / (8 * (d.gx - 2) * (d.gz - 2))),
-    );
+  /** Cells of water from floor to surface, roughly, whichever side is the
+   * floor. */
+  const column = (): number => {
+    const tall =
+      Math.abs(Math.cos(turned)) + (w / h) * Math.abs(Math.sin(turned));
+    const each = 8 * (d.gx - 2) * (d.gz - 2);
+    return Math.max(8, Math.min(d.gy - 2, (1.15 * alive) / each) * tall);
+  };
   /* A slap throws a crown, and slaps in one spot faster than a crown can fall
      would flash that part of the page. So a spot throws one at most every
      0.75s, the more breath it has had the bigger, and slaps in between only
-     nudge the water: they used to shake the monitor's dark edge eight times a
+     nudge the water, or they would shake the monitor's dark edge eight times a
      second. Past 0.8 the spray of a single crown is enough to flash. */
   const spots: { x: number; y: number; t: number }[] = [];
   const vigour = (x: number, y: number): number => {
@@ -679,14 +565,57 @@ async function build(
      little more than the water loses by itself, and it would never lie still
      again. So water nobody has touched for a while loses a little more. */
   let alone = 0;
-  let lean = 0;
+  /** Where gravity pointed half a second ago: a slow tilt is a touch too. */
+  let held = [0, 1, 0];
   const rest = (f: FrameInput): number => {
-    const tilt = Math.atan2(f.gx, f.gy);
-    const busy = f.stirs.length || f.emits.length || f.drain;
-    alone = busy || Math.abs(tilt - lean) > 0.02 ? 0 : alone + f.dt;
-    lean = tilt;
-    return 0.9 * Math.min(1, Math.max(0, alone - 2) / 2);
+    const g = Math.hypot(f.gx, f.gy, f.gz) || 1;
+    const now = [f.gx / g, f.gy / g, f.gz / g];
+    const moved = Math.hypot(...now.map((v, i) => v - held[i])) > 0.035;
+    const late = 1 - Math.exp(-f.dt / 0.5);
+    held = held.map((v, i) => v + (now[i] - v) * late);
+    const thrown = f.kick.x || f.kick.y || f.kick.z;
+    const busy = f.stirs.length || f.emits.length || f.drain || thrown;
+    alone = busy || moved ? 0 : alone + f.dt;
+    return Math.min(6, Math.max(0, alone - 2));
   };
+  /* Which way is up, for the picture and the small waves: the angle in the
+     glass, clockwise from the top of the screen, and how much of gravity lies in
+     the glass at all. A shake turns gravity 50 degrees and back four times a
+     second and the water hardly follows, so these come a quarter of a second
+     late, or the waterline and the camera would swing with the hand. New water
+     starts right. Flat on a table there is no up in the glass, and it stays
+     where it was. */
+  let turned = 0;
+  let share = 1;
+  let throwing = false;
+  let seed = 0;
+  /** Which way it is held, whether it is thrown: `tilt`, `kick`, `up`, `skin`. */
+  const lie = (f: FrameInput, dt: number, steps: number): number[] => {
+    const inGlass = Math.hypot(f.gx, f.gy);
+    const g = Math.hypot(inGlass, f.gz) || 1;
+    const soon = flat > 0 ? 1 : 1 - Math.exp(-f.dt / 0.25);
+    if (inGlass > 0.08 * g) {
+      const off = Math.atan2(-f.gx, f.gy) - turned;
+      turned += Math.atan2(Math.sin(off), Math.cos(off)) * soon;
+    }
+    share += (inGlass / g - share) * soon;
+    const out = Math.sqrt(Math.max(0, 1 - share * share));
+    const k = Math.min(1, Math.max(0, (out - 0.85) / 0.12));
+    const { x, y, z } = f.kick;
+    const kicked = x !== 0 || y !== 0 || z !== 0;
+    if (kicked && !throwing) seed = Math.random();
+    throwing = kicked;
+    const each = steps ? 1 / (d.dx * steps) : 0;
+    const { cell, across, deep } = mem.sheet;
+    // prettier-ignore
+    return [
+      f.gz / d.dx, f.loose ? (-3 * g * dt) / d.dx : -1e9, 0, k * k * (3 - 2 * k),
+      x * each, -y * each, z * each, seed,
+      Math.sin(turned), Math.cos(turned), share, f.dt,
+      cell, across, deep, Math.min(1, inGlass / 2000),
+    ];
+  };
+  let roof: FrameInput["bodies"][number] | null = null;
   const load = (f: FrameInput, dt: number, steps: number): void => {
     /* how hard to over-relax the pressure: the best value climbs with the
        depth of the column, and a phone's is twice as many cells as a desk's */
@@ -701,22 +630,33 @@ async function build(
        while the water is being slapped and until the ripples from that have
        run out. A new texture has to start lit. */
     const slapped = f.stirs.some((s) => s.push > 0);
-    rough = slapped ? 1 : Math.max(0, rough - f.dt * 0.45);
-    beaten += ((rough > 0 ? 1 : 0) - beaten) * Math.min(1, f.dt * 5);
-    const ease = unlit ? 9 : f.dt * 0.5 * 0.3 ** rough;
-    unlit = false;
+    const thrown = f.kick.x || f.kick.y || f.kick.z;
+    rough = slapped || thrown ? 1 : Math.max(0, rough - f.dt * 0.45);
+    /* One slap is a splash to look at. Only water that is thrown, or
+       slapped again before the last one has run out, is beaten: that's what
+       takes the colour out of spray on a white page and brings on the veil. */
+    slaps = thrown ? 3 : Math.max(0, slaps - f.dt * 0.6) + (slapped ? 1 : 0);
+    slaps = Math.min(4, slaps);
+    const rage = Math.min(1, Math.max(0, slaps - 1.1) / 0.3);
+    beaten += (rage - beaten) * Math.min(1, f.dt * 5);
+    const ease = paint.unlit ? 9 : f.dt * 0.5 * 0.3 ** rough;
     f32.set([w, h, d.dx, d.depth, dt, clock, Math.random(), ease], 8);
-    const gl = Math.hypot(f.gx, f.gy) / d.dx;
+    const gl = Math.hypot(f.gx, f.gy, f.gz) / d.dx;
     f32.set([f.gx / d.dx, -f.gy / d.dx, gl, beaten], 16);
     /* the tail of a draining: 0 while it is a tank, 1 when it is a film */
     const low = Math.min(1, Math.max(0, (190 - engine.wet / w) / 150));
     const ebb = f.drain ? low * low * (3 - 2 * low) : 0;
-    const B = 40;
     boxes = 0;
-    for (const b of f.bodies) {
+    /* The monitor stops damming the tank before the last of it is out, but the
+       water still on top of it runs off its edges, it doesn't fall through. */
+    const big = f.bodies.find((b) => b.solid && b.hw >= 60);
+    roof = f.drain ? (big ?? roof) : null;
+    const open = !big || ebb > 0.6;
+    const all = roof && roof !== big ? [...f.bodies, roof] : f.bodies;
+    for (const b of all) {
       if (!b.solid || boxes >= MAX_BODIES) continue;
       /* words wash up round the hole, and must not be what corks it */
-      if (ebb > 0.05 && (b.hw < 60 || ebb > 0.6)) continue;
+      if (ebb > 0.05 && b.hw < 60) continue;
       if (b.y + b.hh < -200 || b.y - b.hh > h + 200) continue;
       f32.set(
         [
@@ -729,14 +669,14 @@ async function build(
           b.vx / d.dx,
           -b.vy / d.dx,
           -b.w,
-          0,
+          b === roof && open ? 1 : 0,
           0,
           0,
         ],
-        B + boxes++ * 12,
+        HEAD + boxes++ * 12,
       );
     }
-    const S = B + MAX_BODIES * 12;
+    const S = HEAD + MAX_BODIES * 12;
     const ns = Math.min(MAX_STIRS, f.stirs.length);
     for (let i = 0; i < ns; i++) {
       const s = f.stirs[f.stirs.length - ns + i];
@@ -772,13 +712,14 @@ async function build(
         f.dark ? 1 : 0,
         TILT,
         d.depth * 0.42,
-        tex.c.width / w,
+        paint.scale,
         engine.wet / w,
         /* the skin keeps its scale on a phone and simply runs off the page */
         Math.max(w, 1000),
         Math.max(h * 0.85, 560),
         d.dx / 17,
         ebb,
+        ...lie(f, dt, steps),
       ],
       24,
     );
@@ -787,7 +728,7 @@ async function build(
 
   /* ---- timing, for the bench only ---- */
 
-  const PASSES = ["sim", "field", "march", "rays", "melt", "drops", "paint"];
+  const PASSES = ["sim", "field", ...paint.passes];
   const Q = PASSES.length * 2;
   const qs = timing
     ? device.createQuerySet({ type: "timestamp", count: Q })
@@ -801,7 +742,10 @@ async function build(
   const spent = new Float32Array(PASSES.length);
   let whole = 0;
 
+  /** Seconds the plug has been out, and when to close the holes next. Not
+   * before the last of the crying has landed: it shuffles the array. */
   let drained = 0;
+  let due = 1.2;
   let flat = 0;
 
   const engine: Engine & { gpu: () => object; canvas: HTMLCanvasElement } = {
@@ -816,26 +760,11 @@ async function build(
       if (gone) return;
       if (f.tier !== tier) {
         tier = Math.max(0, Math.min(3, f.tier));
-        for (const t of Object.values(tex)) t.destroy();
-        tex = targets();
-        unlit = true;
-        hang();
+        paint.size(w, h, dpr, tier);
         wire();
       }
-      if (f.page) {
-        const p = f.page;
-        if (!pageT || pageT.width !== p.width || pageT.height !== p.height) {
-          pageT?.destroy();
-          pageT = target(p.width, p.height, "rgba8unorm", TEX.COPY_DST);
-          wire();
-        }
-        device.queue.copyExternalImageToTexture(
-          { source: p },
-          { texture: pageT },
-          [p.width, p.height],
-        );
-      }
-      if (!gComp) return;
+      if (f.page) paint.page(f.page);
+      if (!paint.ready) return;
       last = f.bodies;
 
       /* one solve a frame, down to 45 a second. A second one buys nothing you
@@ -844,7 +773,10 @@ async function build(
       const dt = steps ? f.dt / steps : 0;
       clock += f.dt;
       nFresh = 0;
-      if (steps) pour(f.emits, f.dt, f.gx, f.gy);
+      if (steps) {
+        pour(f.emits, f.dt, f.gx, f.gy);
+        strands.tell(clock);
+      }
       load(f, dt, steps);
       if (nFresh)
         device.queue.writeBuffer(
@@ -869,7 +801,7 @@ async function build(
       const enc = device.createCommandEncoder();
       const stamp = qs && !qBusy;
       const clocked = (n: string) =>
-        stamp && n
+        stamp && PASSES.includes(n)
           ? {
               timestampWrites: {
                 querySet: qs,
@@ -902,6 +834,7 @@ async function build(
       let pass = enc.beginComputePass(clocked("sim"));
       if (nFresh) {
         go(pass, "spawn", nFresh / 64);
+        go(pass, "root", KNOTS / 64);
         go(pass, "born", 1);
       }
       if (busy) go(pass, "mkargs", 1);
@@ -921,7 +854,7 @@ async function build(
           }
           box(pass, "project");
           each(pass, "g2p");
-          go(pass, "froths", FOAM_N / 64);
+          go(pass, "froths", pool / 64);
         }
         /* the ripples are a recurrence with its own beat */
         for (let i = Math.max(1, Math.round(f.dt * 120)); i > 0; i--) {
@@ -938,10 +871,28 @@ async function build(
         each(pass, "splat");
         go(pass, "blur1", mem.vx / 4, mem.vy / 4, mem.vz / 4);
         go(pass, "blur2", mem.vx / 4, mem.vy / 4, mem.vz / 4);
+        go(pass, "plumb", mem.vx / 8, mem.vy / 8);
+        /* it eases in, so new water is looked at until it has */
         for (let i = flat > 0 ? 12 : 1; i > 0; i--)
-          go(pass, "skyline", mem.vx / 64);
-        go(pass, "iron", mem.vx / 64);
+          go(pass, "fathom", mem.vx / 8, mem.vy / 8);
+        if (steps) {
+          const { cell, across, deep } = mem.sheet;
+          go(pass, "top", (cell * across * 2) / d.dx / 8 + 1, mem.vz / 8);
+          go(
+            pass,
+            "shore",
+            (SHEET_X - SKIN_X + across) / 8,
+            (SHEET_Z - SKIN_Z + deep) / 8,
+          );
+          for (let i = Math.max(1, Math.round(f.dt * 120)); i > 0; i--) {
+            go(pass, "waveA", across / 8, deep / 8);
+            go(pass, "waveB", across / 8, deep / 8);
+          }
+          go(pass, "waveC", across / 8, deep / 8);
+        }
         go(pass, "scout", mem.vx / 8, mem.vy / 8);
+        go(pass, "strand", KNOTS / 16);
+        for (let i = 1; i <= 6; i++) go(pass, "knit", KNOTS / 64, i);
         each(pass, "cull");
         go(pass, "mkargs", 1);
         flat = 0;
@@ -950,7 +901,9 @@ async function build(
 
       /* holes left by the plug, closed every so often */
       let swap = false;
-      if (steps && f.drain && ++drained % 20 === 0) {
+      drained += f.drain ? f.dt : 0;
+      if (steps && drained > due) {
+        due = drained + 0.3;
         if (!spare) {
           spare = buf((cap + 64) * 32, PU);
           wire();
@@ -961,86 +914,10 @@ async function build(
         go(p2, "packed", 1);
         p2.end();
         swap = true;
+        strands.cut();
       }
 
-      const paint = (
-        name: string,
-        views: GPUTexture[],
-        fn: (p: GPURenderPassEncoder) => void,
-        keep = false,
-      ): void => {
-        const p = enc.beginRenderPass({
-          colorAttachments: views.map((t) => ({
-            view: t.createView(),
-            loadOp: keep ? ("load" as const) : ("clear" as const),
-            storeOp: "store" as const,
-            clearValue: [0, 0, 0, 0],
-          })),
-          ...clocked(name),
-        });
-        fn(p);
-        p.end();
-      };
-      paint("march", [tex.a, tex.b], (p) => {
-        p.setPipeline(rMarch);
-        p.setBindGroup(0, gMarch);
-        p.draw(3);
-      });
-      const rays = enc.beginRenderPass({
-        ...clocked("rays"),
-        colorAttachments: [
-          {
-            view: tex.m.createView(),
-            resolveTarget: tex.c.createView(),
-            loadOp: "clear",
-            storeOp: "discard",
-            clearValue: [0, 0, 0, 0],
-          },
-        ],
-      });
-      rays.setPipeline(rCau);
-      rays.setBindGroup(0, gCau);
-      rays.setIndexBuffer(mesh, "uint32");
-      rays.drawIndexed(idx.length);
-      rays.end();
-      paint(
-        "melt",
-        [tex.g],
-        (p) => {
-          p.setPipeline(rMelt);
-          p.setBindGroup(0, gMelt);
-          p.draw(3);
-        },
-        true,
-      );
-      paint("", [tex.e], (p) => {
-        p.setPipeline(rHaze);
-        p.setBindGroup(0, gHaze);
-        p.draw(3);
-      });
-      paint("", [tex.f], (p) => {
-        p.setPipeline(rShaft);
-        p.setBindGroup(0, gShaft);
-        p.draw(3);
-      });
-      paint("drops", [tex.d], (p) => {
-        p.setPipeline(rDrop);
-        p.setBindGroup(0, gDrop);
-        p.drawIndirect(args, 16);
-        if (nb) {
-          p.setBindGroup(0, gBlob);
-          p.draw(6, nb);
-        }
-        p.setPipeline(rFroth);
-        p.setBindGroup(0, gFroth);
-        p.drawIndirect(args, 32);
-      });
-      const g = gComp;
-      paint("paint", [ctx.getCurrentTexture()], (p) => {
-        p.setPipeline(rComp);
-        p.setBindGroup(0, g);
-        p.draw(3);
-      });
+      paint.draw(enc, nb, clocked);
 
       /* the CPU's look at it */
       sent += nFresh;
@@ -1136,8 +1013,12 @@ async function build(
           }
         }
       device.queue.writeBuffer(parts, 0, all, 0, (n + 64) * 8);
-      device.queue.writeBuffer(cnt, 0, new Uint32Array([n, 0, 0, 0]));
-      device.queue.writeBuffer(foam, 0, new Float32Array(FOAM_N * 8));
+      device.queue.writeBuffer(
+        cnt,
+        0,
+        new Uint32Array([n, 0, 0, 0, 0, 0, 0, 0]),
+      );
+      device.queue.writeBuffer(foam, 0, new Float32Array(pool * 8));
       /* start with the weight of the water already carried */
       const q = new Float32Array(mem.cells);
       const g = (2000 / d.dx) * (1 / 120);
@@ -1151,16 +1032,19 @@ async function build(
           );
       }
       device.queue.writeBuffer(mem.q, 0, q);
+      still();
+      strands.cut();
       epoch++;
       handed.length = 0;
       sent = 0;
       alive = n;
       flat = 1;
     },
-    resize(nw, nh, nd) {
+    resize(nw, nh, nd, quarter = 0) {
       const full = engine.wet / (w * h);
-      const wide = nw !== w || engine.wet > 0.95 * nw * nh;
+      const wide = !!quarter || nw !== w || engine.wet > 0.95 * nw * nh;
       if (!wide && nh === h && nd === dpr) return;
+      const tall = h;
       w = nw;
       h = nh;
       dpr = nd;
@@ -1173,7 +1057,7 @@ async function build(
         const n = cap;
         cap = capacity();
         parts = buf((cap + 64) * 32, PU);
-        if (!wide) {
+        if (!wide || quarter) {
           const enc = device.createCommandEncoder();
           enc.copyBufferToBuffer(kept, 0, parts, 0, Math.min(n, cap) * 32);
           device.queue.submit([enc.finish()]);
@@ -1182,17 +1066,23 @@ async function build(
         spare?.destroy();
         spare = null;
       }
-      for (const t of Object.values(tex)) t.destroy();
-      tex = targets();
-      unlit = true;
-      hang();
+      paint.size(w, h, dpr, tier);
       grain = (d.dx / 2) ** 3 / d.depth;
       view = mkView();
       epoch++;
       handed.length = 0;
       flat = 1;
       wire();
-      if (wide) engine.fill(full * h);
+      if (quarter)
+        turnTank(device, quarter, { ...was, h: tall }, { ...d, h }, [
+          [parts, cap],
+          [foam, pool],
+        ]);
+      else if (wide) {
+        engine.fill(full * h);
+        /* and what had no room where the monitor is goes on top */
+        engine.fill(full * h + Math.max(0, full * h - engine.wet / w));
+      }
     },
     destroy() {
       gone = true;

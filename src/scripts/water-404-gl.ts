@@ -1,34 +1,17 @@
 /**
- * THE WATER (ticket 23), part two, third build. The first build drew a 1D
- * line ("okay"). The second went GPU but kept the water an invisible ink
- * veil and pre-filled the tank ("fucking worse"). jass's directives after
- * seeing it, honored here in order:
+ * THE WATER, part two, for a browser with WebGL2 and no WebGPU. The tank
+ * starts dry: the 😔 cries, drops splash, the water rises.
  *
- *   - The tank NEVER starts full. The beat always plays: dry page, the 😔
- *     cries, drops splash, the water rises. /404#flood only shortens the
- *     fuse now; it pre-fills nothing.
- *   - The water has COLOUR. An aqua/cyan family, scheme-aware, deliberately
- *     a different hue from the site's lime so the accent stays reserved.
- *     Water is water — and water is blue.
- *   - The water REFRACTS the page. There is no way to sample the DOM from a
- *     shader, so this file draws a live replica of the page — every text
- *     run measured off the real DOM once per layout, the brainrot video
- *     blitted every frame — into a texture, and everything below the
- *     waterline is that replica bent through the heightfield: wobbling,
- *     lens-squeezed at the line, chromatic-fringed, lit by caustics. The
- *     surface band above the line reflects the page mirrored.
- *   - MAXIMUM PLAYABLE. The pointer disturbs the water anywhere inside it,
- *     wake strength scales with speed, fast drags throw spray, and a click
- *     in the water dumps a real splash.
- *   - THE TANK IS IN THE PHONE. On mobile the orientation sensor keeps the
- *     water level with the earth — tilt the phone and the waterline tilts
- *     against the screen, surging at the rising edge; shake it and the
- *     accelerometer churns the whole field. iOS asks permission on the
- *     first tap (a sensor gated behind a gesture is Apple's rule, not
- *     ours); denied just means the toy stays a pointer toy. All of that is
- *     in water-404-sensors.ts.
+ * A shader can't sample the DOM, so this file draws a live replica of the
+ * page, every text run measured off the real DOM once per layout and the
+ * video blitted every frame, into a texture. Everything below the waterline
+ * is that replica bent through the heightfield.
  *
- * The physics and the caustics are still vendored from Evan Wallace's
+ * On a phone the waterline stays level with the earth and a shake churns the
+ * field; without the sensors it is a pointer toy. How they are read is in
+ * water-404-sensors.ts.
+ *
+ * The physics and the caustics are vendored from Evan Wallace's
  * WebGL Water (https://madebyevan.com/webgl-water/):
  *
  *   1. His GPU heightfield: ping-pong float textures of (height, velocity,
@@ -39,7 +22,7 @@
  *      project the mesh onto the wall behind — here, the page — and let
  *      dFdx/dFdy measure how much each triangle was focused. Compressed
  *      triangles are bright. The pattern dances over the drowned text as
- *      actual light now, not an alpha trick.
+ *      actual light.
  *   3. His surface shading: Fresnel glassy head-on and dense at glancing
  *      angles, the "peaked" normal-march, specular glints.
  *
@@ -53,15 +36,15 @@
  * back wall, the surface is a shallow perspective band above the waterline.
  * Below the line the canvas is OPAQUE — it is the page, refracted; the real
  * DOM stays underneath untouched, so every link keeps working through the
- * flood (pointer-events: none, as always). Above the line the canvas is
+ * flood (pointer-events: none). Above the line the canvas is
  * transparent and the live page shows through.
  *
  * The monitor floats when the level reaches it, bobbing and tilting on the
  * actual heightfield via an async one-frame-late readback — and since the
  * replica draws the video at its floated position, its draft refracts.
  *
- * Fallbacks: no WebGL2 / no float render targets → the 2D-canvas first
- * build (water-404-sim.ts). Context lost → torn down, dry page. Reduced
+ * Fallbacks: no WebGL2 / no float render targets → the 2D canvas
+ * (water-404-sim.ts). Context lost → torn down, dry page. Reduced
  * motion flipping on → drained, the water was never there.
  */
 import { carded, linked } from "./gl-rig";
@@ -75,13 +58,17 @@ const STEP = 1 / 60;
 /** This water never quite stops rising. Left alone for this long it does,
  * seconds. */
 const BORED = 180;
-/** Rise clock: level = max · (1 − e^(−t/TAU)). TAU dropped from 90 to 55 —
- * playable water inside ~15 seconds, still asymptotic, still never drowns
- * the page. */
+/** Rise clock: level = max · (1 − e^(−t/TAU)). Playable water inside ~15
+ * seconds, and asymptotic, so it never drowns the page. */
 const RISE_TAU = 55;
 const RISE_FRAC = 0.45;
 const RISE_CAP = 420;
 const GRAVITY = 1400;
+/** The steepest the waterline gets, px a px. Steeper, and a phone on its side
+ * would show half of a tank and no water. */
+const STEEP = 0.8;
+/** The push of a hard shake, m/s². */
+const HARD_PUSH = 24;
 const TEAR_R = 2.6;
 const FORM_S = 0.55;
 const EMOJI = "\u{1F614}";
@@ -122,6 +109,8 @@ interface Spray {
   vx: number;
   vy: number;
   life: number;
+  /** Across, px, for a drop that isn't spray. */
+  d?: number;
 }
 
 interface Splat {
@@ -299,10 +288,12 @@ void main(){
   o = vec4(oldArea / max(newArea, 1.0e-6) * 0.2, 0.0, 0.0, 1.0);
 }`;
 
-/* The composite: one fragment shader that stages the whole aquarium.
- * Below the waterline it IS the page — the replica texture, refracted
- * through the heightfield, tinted by depth, lit by caustics. Above it,
- * the surface band reflects the page; past that, transparent. */
+/* The composite: one fragment shader that stages the whole aquarium, in the
+ * colours of the big water (flood/volume-draw.ts), and like there the sums are
+ * done in light and not in screen colours.
+ * Below the waterline it IS the page: the words, holding still, in front of a
+ * lit floor that goes away from you with a net of light on it. Above it, the
+ * surface mirrors the room and the page; past that, transparent. */
 const COMPOSITE_FS = `#version 300 es
 precision highp float;
 uniform sampler2D uField;
@@ -316,22 +307,115 @@ uniform float uCDepth;
 uniform float uHorizon;
 uniform float uCaustOn;
 uniform float uCheap;
-uniform vec3 uLight;
-uniform vec3 uTint;
-uniform vec3 uDeep;
-uniform vec3 uGlow;
-uniform vec3 uEdgeCol;
+uniform float uDark;
+uniform float uTime;
+uniform vec3 uPaper;
 in vec2 vUV;
 out vec4 o;
 const float Z0 = ${Z0.toFixed(1)};
+/* what a metre of pure water keeps from red, green and blue (Pope and Fry),
+   and how many metres of it this is */
+const vec3 SIG = vec3(0.340, 0.0565, 0.0092);
+const float METRES = 2.7;
 
+vec3 lin(vec3 c){ return c * (c * (c * 0.305306011 + 0.682171111) + 0.012522878); }
+vec3 enc(vec3 c){
+  c = clamp(c, 0.0, 1.0);
+  return mix(1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, c * 12.92, vec3(lessThan(c, vec3(0.0031308))));
+}
 vec4 field(float x, float z){
   return texture(uField, vec2(x / uWorld.x, z / uWorld.y));
 }
-vec3 page(vec2 p){
-  return texture(uPage, vec2(p.x / uRes.x, 1.0 - p.y / uRes.y)).rgb;
+/* the page's ink, as light, and how much of it there is; no paper in it */
+vec4 ink(vec2 p){
+  vec4 k = texture(uPage, vec2(p.x / uRes.x, 1.0 - p.y / uRes.y));
+  return vec4(lin(k.rgb / max(k.a, 1e-3)), k.a);
 }
+vec3 dry(vec2 p){ vec4 k = ink(p); return mix(lin(uPaper), k.rgb, k.a); }
 float lift(float z){ return uHorizon * z / (z + Z0); }
+/* light through the real waves, 1 where the water is flat */
+float sun(float x, float d){
+  if (uCaustOn < 0.5) return 1.0;
+  /* the lamp hangs to the left, and what comes from further left than the
+     field goes was never worked out */
+  float known = smoothstep(0.18 * d, 0.34 * d + 40.0, x);
+  return mix(1.0, clamp(texture(uCaustic, vec2(x / uWorld.x, d / uCDepth)).r * 5.0, 0.0, 3.4), known);
+}
+
+/* Six small waves too fine for the field, as a lens: where their light folds
+ * over on the floor it is bright. */
+vec2 wave(vec2 p, inout mat2 m, vec2 k, float a, float w){
+  float t = dot(k, p) + w * uTime;
+  m -= a * sin(t) * outerProduct(k, k);
+  return a * cos(t) * k;
+}
+vec2 lens(vec2 p, out mat2 m){
+  m = mat2(1.0);
+  p += 13.0 * sin(p.yx * vec2(0.021, 0.017) + vec2(0.3, 0.2) * uTime)
+     + 6.0 * sin(p.yx * vec2(-0.041, 0.047) + 1.3);
+  return wave(p, m, vec2(0.079, 0.012), 58.0, 0.9)
+       + wave(p, m, vec2(0.046, 0.071), 52.0, -1.1)
+       + wave(p, m, vec2(-0.021, 0.094), 42.0, 1.3)
+       + wave(p, m, vec2(-0.086, 0.063), 34.0, 1.5)
+       + wave(p, m, vec2(0.121, -0.038), 22.0, -1.8)
+       + wave(p, m, vec2(0.070, 0.128), 17.0, 2.1);
+}
+float net(vec2 p){
+  mat2 m;
+  vec2 q = p - 0.8 * lens(p, m);
+  q = mix(q, p - lens(q, m), 0.7);
+  lens(q, m);
+  return min(0.42 / (abs(determinant(m)) + 0.13), 3.2);
+}
+
+/* the water behind the words, d px under the line */
+vec3 pool(vec2 s, float d, float h){
+  float v = uRes.y - s.y + uSlope * (s.x - 0.5 * uRes.x);
+  float eye = max(h * 0.86, 40.0);
+  float t = clamp(1.0 - v / eye, 0.0, 1.0);
+  float q = 1.0 / max(t, 0.02);
+  float far = 1.9 * eye * (q - 1.0);
+  vec2 at = vec2((s.x - 0.5 * uRes.x) * q, far);
+  /* a wave going over moves the light under it */
+  float up = field(s.x, 60.0).b * 60.0;
+  vec2 e = (s - vec2(0.52, 0.55) * uRes) / uRes * vec2(1.1, 0.8);
+  float corner = smoothstep(0.10, 0.62, dot(e, e) * 2.0);
+  float seen = exp(-far / (1.5 * eye + 260.0)) * smoothstep(0.0, 0.22, t) * smoothstep(20.0, 140.0, h);
+  float l = 1.0;
+  if (uCheap < 0.5 && seen > 0.01)
+    l = mix(1.0, net(at * 0.78 + vec2(up, 0.0)), smoothstep(0.10, 0.42, t));
+  float hot = max(l - 1.0, 0.0);
+  /* what light there is on its way down, seen from the side */
+  float ray = 0.0;
+  if (uCaustOn > 0.5) {
+    for (int i = 0; i < 4; i++) {
+      float k = (float(i) + 0.5) / 4.0 * min(d, 300.0);
+      ray += sun(s.x - (d - k) * 0.42, 30.0 + k * 0.4) - 1.0;
+    }
+    ray = clamp(ray * 0.5, -0.8, 1.2) * exp(-d / 220.0);
+  }
+  if (uDark > 0.5) {
+    vec3 glow = (vec3(0.0052, 0.090, 0.138) * exp(-d / 200.0) + vec3(0.0012, 0.024, 0.045)) * (1.0 + 0.45 * ray) * (1.0 - 0.45 * corner);
+    vec3 bed = vec3(0.0025, 0.062, 0.098) * (0.42 + 0.62 * min(l, 1.6)) * (1.0 - 0.5 * corner);
+    vec3 lines = vec3(0.06, 0.52, 0.62) * (0.78 * hot + 0.16 * hot * hot) * (1.0 - 0.5 * corner);
+    return mix(glow, bed + 1.0 - exp(-lines * 0.75), seen);
+  }
+  vec3 wall = exp(-SIG * METRES * (1.0 + 0.0030 * d + 0.9 * corner)) * (1.0 + 0.06 * ray);
+  float path = METRES * (2.35 + 1.3 * corner + 0.9 * (1.0 / max(t, 0.05) - 1.0));
+  vec3 bed = exp(-SIG * path) * (0.76 + 0.30 * (min(l, 1.6) - 1.0));
+  return mix(wall, 1.0 - (1.0 - bed) * exp(-hot * vec3(0.55, 0.85, 0.85)), seen);
+}
+
+/* the room the water mirrors, y up: lamps on the dark page, white walls on the
+   light one */
+vec3 room(vec3 d){
+  float y = (d.y - 0.50) / 0.075;
+  float bar = exp(-y * y) * mix(0.18, 1.0, smoothstep(-0.55, 0.25, cos(17.0 * d.x + 0.9)));
+  float g = smoothstep(-0.1, 0.6, d.y);
+  if (uDark > 0.5)
+    return (0.012 + 0.11 * g) * vec3(0.12, 0.9, 1.15) + 1.6 * bar * vec3(0.62, 0.94, 1.0);
+  return mix(vec3(0.62, 0.90, 0.96), vec3(1.0), g) * (1.0 - 0.75 * bar * vec3(1.0, 0.8, 0.7));
+}
 
 void main(){
   float x = vUV.x * uRes.x;
@@ -341,41 +425,33 @@ void main(){
   float lineAt = uLine + uSlope * (x - 0.5 * uRes.x);
   float dy = lineAt - sy;
   float hFront = field(x, 0.0).r;
+  float m = hFront - dy;
+  float wide = uRes.y - uLine;
+  /* the line is a mirror, bent, and never the same along its length */
+  float bold = 0.5 + 0.5 * sin(0.019 * x + 0.7 * uTime) * sin(0.0123 * x - 0.4 * uTime + 0.05 * hFront);
+  float core = 1.0 - smoothstep(0.35 + 0.5 * bold, 1.15 + 1.1 * bold, abs(m - 0.8 - 0.3 * bold));
+  vec3 thread = uDark > 0.5 ? vec3(0.60, 0.90, 0.94) : vec3(0.002, 0.018, 0.028);
+  float ink_ = core * (0.45 + 0.45 * bold);
 
-  if (dy <= hFront) {
-    /* ---- underwater: the page, refracted ---- */
+  if (m >= 0.0) {
+    /* ---- underwater: the page, hardly bent ---- */
     float d = max(0.0, -dy);
-    float zp = clamp(d * 0.8, 2.0, uWorld.y - 2.0);
-    vec4 fi = field(x, zp);
-    float att = 0.35 + 0.65 * exp(-d / 220.0);
-    vec2 off = vec2(fi.b * 16.0, fi.a * 9.0) * att;
+    vec4 fi = field(x, clamp(d * 0.8, 2.0, uWorld.y - 2.0));
+    float att = 0.25 + 0.75 * exp(-d / 60.0);
+    vec2 off = vec2(fi.b * 13.0, fi.a * 8.0) * att;
     /* the lens squeeze right under the line — the classic underwater
        compression of whatever sits just above it */
-    off.y -= exp(-d / 30.0) * (3.0 + hFront * 1.2);
+    off.y -= exp(-m / 14.0) * (2.0 + hFront * 0.8);
     vec2 src = vec2(x, sy) + off;
-    /* a whisper of chromatic aberration; glass is never perfectly honest */
-    float caShift = (uCheap > 0.5) ? 0.0 : 1.3 * att;
-    vec3 col = vec3(
-      page(src + vec2(caShift, 0.0)).r,
-      page(src).g,
-      page(src - vec2(caShift, 0.0)).b);
-    /* depth: aqua multiplies, then the deep colour swallows */
-    float tamt = mix(0.10, 0.42, smoothstep(0.0, 420.0, d));
-    col *= mix(vec3(1.0), uTint, 0.30 + tamt);
-    col = mix(col, uDeep, tamt * 0.55);
-    /* caustic light on the drowned page: bright where the surface focused
-       the light, dim where it scattered, fading with depth */
-    if (uCaustOn > 0.5) {
-      float ca = texture(uCaustic, vec2(x / uWorld.x, d / uCDepth)).r * 5.0;
-      float fade = exp(-d / 300.0);
-      float L = mix(1.0, clamp(ca, 0.0, 2.4), fade);
-      col *= 0.62 + 0.38 * L;
-      col += uGlow * max(L - 1.0, 0.0);
-    }
-    /* the meniscus, riding the front row of the heightfield */
-    float edge = 1.0 - smoothstep(0.0, 2.0, hFront - dy);
-    col = mix(col, uEdgeCol, edge * 0.6);
-    o = vec4(col, 1.0);
+    vec4 k = ink(src);
+    vec3 T = exp(-SIG * METRES * 0.62);
+    float dapple = 1.0 + mix(0.22, 0.85, uDark) * (sun(x, d) - 1.0) * exp(-d / 190.0);
+    vec3 c = mix(pool(src, d, wide), k.rgb * T * dapple, k.a);
+    if (uDark > 0.5)
+      c += vec3(0.08, 0.40, 0.48) * (0.55 * exp(-m / 3.0) + 0.20 * exp(-m / 16.0)) * (0.10 + 0.55 * bold);
+    else
+      c *= 1.0 - (0.60 * exp(-m / 2.6) + 0.10 * exp(-m / 14.0)) * (0.35 + 0.65 * bold) * vec3(1.0, 0.75, 0.65);
+    o = vec4(enc(mix(c, thread, ink_)), 1.0);
   } else {
     /* ---- the surface band: the plane, seen at a glancing angle ---- */
     float z = 0.0;
@@ -405,24 +481,34 @@ void main(){
         info = texture(uField, fuv);
       }
     }
-    vec3 n = vec3(info.b, sqrt(max(0.05, 1.0 - dot(info.ba, info.ba))), info.a);
-    vec3 V = normalize(vec3(0.0, 150.0, -280.0) - vec3(0.0, hh, z));
-    float fres = mix(0.10, 1.0, pow(1.0 - clamp(dot(n, V), 0.0, 1.0), 3.0));
-    float spec = pow(clamp(dot(reflect(uLight, n), V), 0.0, 1.0), 90.0);
-    /* the page above the line, mirrored into the surface */
+    /* a breath of wind on it */
+    vec2 r = 0.045 * vec2(cos(0.052 * xw + 0.050 * z + 1.9 * uTime) - cos(-0.083 * xw + 0.041 * z + 2.6 * uTime),
+                          cos(0.031 * xw + 0.120 * z + 2.2 * uTime + 1.3 * sin(0.011 * xw)) + cos(-0.047 * xw + 0.090 * z - 1.7 * uTime));
+    vec2 lie = info.ba * 0.9 + r;
+    vec3 n = normalize(vec3(lie.x, sqrt(max(0.05, 1.0 - dot(lie, lie))), lie.y));
+    /* towards the back of the tank and down onto it */
+    vec3 look = normalize(vec3(0.0, -0.42, 0.90));
+    float cs = max(dot(-look, n), 0.0);
+    float fres = 0.02 + 0.98 * pow(1.0 - cs, 5.0);
+    vec3 up = reflect(look, n);
     float rl = lift(z);
-    vec3 refl = page(vec2(xw + n.x * 34.0,
-                          lineAt - 6.0 - rl * 2.4 - info.r * 2.0));
-    /* and the page just below it, seen down through the surface */
-    vec3 thru = page(vec2(xw + n.x * 22.0, lineAt + 4.0 + rl * 1.4));
-    vec3 col = mix(thru, refl, clamp(fres, 0.0, 1.0));
-    col *= mix(vec3(1.0), uTint, 0.40);
-    col = mix(col, uDeep, 0.16);
-    col += vec3(spec);
-    float a = cov * (0.52 + 0.44 * fres) + spec * 0.5;
-    a += 0.2 * smoothstep(0.93, 1.0, z / uWorld.y) * cov;
-    a = clamp(a, 0.0, 0.95);
-    o = vec4(col * a, a);
+    /* the page above the line, mirrored, standing in that room */
+    vec4 k = ink(vec2(xw + n.x * 34.0, lineAt - 6.0 - rl * 2.4 - info.r * 2.0));
+    vec3 refl = mix(room(up), k.rgb, k.a);
+    /* and what is under the surface, looked down into through far more water
+       than from the front */
+    vec4 t = ink(vec2(xw + n.x * 22.0, lineAt + 4.0 + rl * 1.4));
+    float l = clamp(1.0 + 1.6 * (r.x + lie.y), 0.3, 2.0);
+    vec3 below = uDark > 0.5 ? vec3(0.0022, 0.040, 0.062) * (0.45 + 0.75 * l)
+                             : exp(-SIG * METRES * 2.2) * (0.66 + 0.30 * l);
+    below = mix(below, t.rgb * exp(-SIG * METRES * 1.3), t.a);
+    vec3 c = mix(below, refl, clamp(fres * 1.6 + 0.06, 0.0, 1.0));
+    /* the far edge of it catches the light, or the dark */
+    float rim = smoothstep(0.90, 1.0, z / uWorld.y);
+    c = mix(c, uDark > 0.5 ? vec3(0.30, 0.72, 0.80) : vec3(0.05, 0.30, 0.40), rim * 0.30);
+    c = mix(c, thread, ink_);
+    float a = cov * mix(0.96, 0.80, smoothstep(0.0, 1.0, z / uWorld.y));
+    o = vec4(enc(c) * a, a);
   }
 }`;
 
@@ -459,7 +545,7 @@ export async function start(): Promise<boolean> {
   if (started) return true;
   started = true;
 
-  /* The crier, exactly as before: found in the live text via Range. */
+  /* The crier, found in the live text via Range. */
   let crier: Text | null = null;
   let crierAt = -1;
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
@@ -573,7 +659,7 @@ export async function start(): Promise<boolean> {
   gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, gridIdx, gl.STATIC_DRAW);
 
   /* Point sprites: up to 96 of (x, y, size, alpha). */
-  const MAX_PTS = 96;
+  const MAX_PTS = 160;
   const ptData = new Float32Array(MAX_PTS * 4);
   const vaoPts = gl.createVertexArray();
   gl.bindVertexArray(vaoPts);
@@ -641,10 +727,10 @@ export async function start(): Promise<boolean> {
 
   const scheme = matchMedia("(prefers-color-scheme: dark)");
   let bgCol = "#ffffff";
-  let tint: number[] = [0.58, 0.83, 0.9];
-  let deep: number[] = [0.36, 0.6, 0.7];
-  let glow: number[] = [0.09, 0.15, 0.17];
-  let edgeCol: number[] = [0.16, 0.42, 0.52];
+  let paper: number[] = [1, 1, 1];
+  const dot = document
+    .createElement("canvas")
+    .getContext("2d", { willReadFrequently: true });
   let dropCol: number[] = [0.25, 0.5, 0.62];
   const readTheme = (): void => {
     const dark = scheme.matches;
@@ -656,21 +742,14 @@ export async function start(): Promise<boolean> {
       pick(getComputedStyle(document.body).backgroundColor) ||
       pick(getComputedStyle(document.documentElement).backgroundColor) ||
       (dark ? "#0a0a0a" : "#ffffff");
-    /* Aqua/cyan on purpose — a different hue from the site's lime, so the
-     * accent stays reserved. Water is water, and water is blue. */
-    if (dark) {
-      tint = [0.8, 0.95, 1.0];
-      deep = [0.05, 0.14, 0.2];
-      glow = [0.07, 0.15, 0.19];
-      edgeCol = [0.62, 0.85, 0.95];
-      dropCol = [0.62, 0.82, 0.92];
-    } else {
-      tint = [0.58, 0.83, 0.9];
-      deep = [0.36, 0.6, 0.7];
-      glow = [0.09, 0.15, 0.17];
-      edgeCol = [0.16, 0.42, 0.52];
-      dropCol = [0.25, 0.5, 0.62];
-    }
+    /* The water has its colours in the shader. Only the tears need theirs, and
+     * the shader what the paper is, as numbers: a pixel of it knows. */
+    dropCol = dark ? [0.62, 0.82, 0.92] : [0.25, 0.5, 0.62];
+    if (!dot) return;
+    dot.fillStyle = bgCol;
+    dot.fillRect(0, 0, 1, 1);
+    const p = dot.getImageData(0, 0, 1, 1).data;
+    paper = [p[0] / 255, p[1] / 255, p[2] / 255];
   };
   readTheme();
 
@@ -734,8 +813,8 @@ export async function start(): Promise<boolean> {
   const drawReplica = (): void => {
     const s = rep.width / Math.max(1, w);
     repCtx.setTransform(s, 0, 0, s, 0, 0);
-    repCtx.fillStyle = bgCol;
-    repCtx.fillRect(0, 0, w, h);
+    /* only what is on the paper: the shader brings the paper */
+    repCtx.clearRect(0, 0, w, h);
     repCtx.textBaseline = "middle";
     for (const r of runs) {
       repCtx.font = r.font;
@@ -761,7 +840,9 @@ export async function start(): Promise<boolean> {
     gl.activeTexture(gl.TEXTURE2);
     gl.bindTexture(gl.TEXTURE_2D, pageTex);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 1);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 1);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, rep);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 0);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
   };
 
@@ -793,6 +874,8 @@ export async function start(): Promise<boolean> {
   const spray: Spray[] = [];
   const splats: Splat[] = [];
   let nextTear = 0.8;
+  /** Seconds left of crying harder, because somebody shook it. */
+  let shaken = 0;
   let leftEye = true;
 
   /* One-frame-late surface heights for the CPU side (drop landings, spray,
@@ -835,9 +918,12 @@ export async function start(): Promise<boolean> {
     simT += STEP;
 
     nextTear -= STEP;
+    shaken -= STEP;
     if (nextTear <= 0) {
-      /* quicker than the first build — the toy needs things happening */
+      /* quick: the toy needs things happening */
       nextTear = 0.9 + Math.random() * 1.2;
+      /* and for a few seconds after a shake they come one after the other */
+      if (shaken > 0) nextTear *= 0.12;
       const at = eye();
       if (at)
         drops.push({
@@ -862,6 +948,7 @@ export async function start(): Promise<boolean> {
       }
       d.vy += GRAVITY * STEP;
       d.y += d.vy * STEP;
+      d.x += d.vy * Math.tan(phone.lean) * STEP;
       const s = surfaceAt(d.x);
       if (d.y + d.r >= s) {
         const depth = Math.min(1, level / 24 + 0.3);
@@ -883,7 +970,8 @@ export async function start(): Promise<boolean> {
     for (let i = spray.length - 1; i >= 0; i--) {
       const p = spray[i];
       p.life -= STEP;
-      p.vy += GRAVITY * STEP;
+      p.vx += GRAVITY * Math.sin(phone.lean) * STEP;
+      p.vy += GRAVITY * Math.cos(phone.lean) * STEP;
       p.x += p.vx * STEP;
       p.y += p.vy * STEP;
       if (p.life <= 0 || p.y > surfaceAt(p.x) + 4) spray.splice(i, 1);
@@ -895,7 +983,7 @@ export async function start(): Promise<boolean> {
     }
   };
 
-  /* ---- the monitor floats (ticket 23's "funniest object on the site") ---- */
+  /* ---- the monitor floats ---- */
 
   let lift = 0;
   const buoy = (): void => {
@@ -985,7 +1073,7 @@ export async function start(): Promise<boolean> {
   };
   addEventListener("pointerdown", onDown, { passive: true });
 
-  /* ---- the gyro: the tank is IN the phone (jass's idea, aug 22) ----
+  /* ---- the gyro: the tank is IN the phone ----
    *
    * Tilt: the water stays level with the earth, so the waterline tilts
    * against the screen, tanh-capped so a phone on its side doesn't empty the
@@ -996,8 +1084,9 @@ export async function start(): Promise<boolean> {
    * wave the bright monitor about as often. So it follows the slow part only,
    * and a hard shake once each time it throws water.
    *
-   * A hard shake churns the whole field and throws spray, twice a second at
-   * the most, so it reads as waves and never as a strobe.
+   * A hard shake churns the whole field and throws a crown of drops, not
+   * twice a second, so it reads as waves and never as a strobe. For a few
+   * seconds the tears come faster too.
    *
    * How a phone is read, and when an iPhone is asked, is in
    * water-404-sensors.ts. */
@@ -1006,35 +1095,43 @@ export async function start(): Promise<boolean> {
   openPhone();
   const churn = (k: number): void => {
     if (level < 8) return;
-    const n = 2 + ((Math.random() * 3) | 0);
+    const n = 5 + ((Math.random() * 3) | 0);
     for (let i = 0; i < n; i++)
       queueSplat(
         Math.random() * w,
         Math.random() * DEPTH,
         40 + Math.random() * 30,
-        (Math.random() < 0.5 ? -1 : 1) * (4 + 6 * k),
+        (Math.random() < 0.5 ? -1 : 1) * (10 + 12 * k),
       );
-    for (let i = 0; i < 4 && spray.length < 64; i++) {
-      const sx = Math.random() * w;
+    /* off the side it is thrown at, the way it is thrown, and up the wall */
+    const [x, y] = phone.push;
+    const to = Math.max(-1, Math.min(1, x / HARD_PUSH));
+    const up = Math.max(0.5, Math.min(1.2, -y / HARD_PUSH)) * k;
+    for (let i = 0; i < 70 && spray.length < 130; i++) {
+      const at = Math.random() ** (1 + 1.6 * Math.abs(to));
+      const sx = w * (to < 0 ? at : 1 - at);
       spray.push({
         x: sx,
-        y: surfaceAt(sx),
-        vx: (Math.random() - 0.5) * 340 + phone.ax * 6,
-        vy: -(120 + Math.random() * 300),
-        life: 0.45 + Math.random() * 0.3,
+        y: surfaceAt(sx) - Math.random() * 8,
+        vx: to * 260 * Math.random() + (Math.random() - 0.5) * 240,
+        vy: -(140 + Math.random() * 860 * up),
+        life: 0.6 + Math.random() * 0.7,
+        d: 2.6 + Math.random() ** 3 * 9,
       });
     }
   };
   let shove = 0;
   const sway = (dt: number): void => {
     phone.step(dt);
-    const side = Math.max(-0.5, Math.min(0.5, phone.ax * 0.03));
+    const side = Math.max(-0.5, Math.min(0.5, phone.push[0] * 0.03));
     shove += (side - shove) * Math.min(1, 4 * dt);
     if (phone.jolt) {
       shove = side;
       churn(phone.jolt);
+      shaken = 3;
+      nextTear = Math.min(nextTear, 0.1);
     }
-    slopeTarget = -Math.tanh(phone.lean + shove) * 0.52;
+    slopeTarget = -Math.tanh(phone.lean + shove) * STEEP;
   };
 
   /* ---- GL frame ---- */
@@ -1139,16 +1236,9 @@ export async function start(): Promise<boolean> {
       gl.uniform1f(loc(pComposite, "uHorizon"), hor);
       gl.uniform1f(loc(pComposite, "uCaustOn"), tier < 2 ? 1 : 0);
       gl.uniform1f(loc(pComposite, "uCheap"), tier >= 3 ? 1 : 0);
-      gl.uniform3f(loc(pComposite, "uLight"), light[0], light[1], light[2]);
-      gl.uniform3f(loc(pComposite, "uTint"), tint[0], tint[1], tint[2]);
-      gl.uniform3f(loc(pComposite, "uDeep"), deep[0], deep[1], deep[2]);
-      gl.uniform3f(loc(pComposite, "uGlow"), glow[0], glow[1], glow[2]);
-      gl.uniform3f(
-        loc(pComposite, "uEdgeCol"),
-        edgeCol[0],
-        edgeCol[1],
-        edgeCol[2],
-      );
+      gl.uniform1f(loc(pComposite, "uDark"), scheme.matches ? 1 : 0);
+      gl.uniform1f(loc(pComposite, "uTime"), simT);
+      gl.uniform3f(loc(pComposite, "uPaper"), paper[0], paper[1], paper[2]);
       gl.bindVertexArray(vaoQuad);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       gl.disable(gl.SCISSOR_TEST);
@@ -1167,7 +1257,7 @@ export async function start(): Promise<boolean> {
       if (np >= MAX_PTS) break;
       ptData[np * 4] = p.x;
       ptData[np * 4 + 1] = p.y;
-      ptData[np * 4 + 2] = 2.6;
+      ptData[np * 4 + 2] = p.d ?? 2.6;
       ptData[np * 4 + 3] = 0.55;
       np++;
     }
@@ -1205,7 +1295,7 @@ export async function start(): Promise<boolean> {
     }
   };
 
-  /* ---- the loop, with the calibrated load-shed from the first build ---- */
+  /* ---- the loop, with its load-shed calibrated to the display ---- */
 
   let raf = 0;
   let last = 0;

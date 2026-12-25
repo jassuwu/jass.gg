@@ -22,7 +22,7 @@
 interface Askable {
   requestPermission?: () => Promise<string>;
 }
-type V = [number, number, number];
+export type V = [number, number, number];
 
 /** m/s² */
 const G = 9.81;
@@ -59,12 +59,20 @@ let readAt = 0;
 const real = (n: number | null | undefined): n is number =>
   typeof n === "number" && Number.isFinite(n);
 
-const onTurn = (e: DeviceOrientationEvent): void => {
-  if (!real(e.beta) || !real(e.gamma)) return;
-  heard = turned = true;
+/** Where the ground is for a phone that says it is turned like this. The two
+ * angles jump about when it stands upright, and what they add up to doesn't. */
+export const toGround = (e: DeviceOrientationEvent): V | null => {
+  if (!real(e.beta) || !real(e.gamma)) return null;
   const b = (e.beta * Math.PI) / 180;
   const c = (e.gamma * Math.PI) / 180;
-  down = [Math.cos(b) * Math.sin(c), -Math.sin(b), -Math.cos(b) * Math.cos(c)];
+  return [Math.cos(b) * Math.sin(c), -Math.sin(b), -Math.cos(b) * Math.cos(c)];
+};
+
+const onTurn = (e: DeviceOrientationEvent): void => {
+  const d = toGround(e);
+  if (!d) return;
+  heard = turned = true;
+  down = d;
 };
 
 const onMotion = (e: DeviceMotionEvent): void => {
@@ -208,43 +216,100 @@ export function closePhone(): void {
 
 /* ---- what the water feels ---- */
 
-/** Gravity never leans further than this, so a phone held flat or upside down
- * sloshes hard and still keeps its water. */
+/** Water that is only a line leans no further than this, and keeps a floor. */
 const LEAN = 1.05;
 /** A shake this hard throws water about, m/s². */
 const HARD = 14;
 /** ms between two of those. The light on the water swings when it is thrown
- * about, and the page may flash twice a second. */
-const APART = 700;
+ * about, and the page may flash twice a second. Any sooner, and water that is
+ * still in the air is thrown again and never comes down. */
+const APART = 900;
+/** A throw is what the hand does for this long, s. */
+const THROW = 0.1;
 /** What somebody sees who has just said yes: the water swings over this long,
  * s, and is pushed to the low side at this many m/s². */
 const HELLO = 0.4;
 const NUDGE = 4;
 
+export interface Throw {
+  /** 0, or in the one frame a hard shake lands, how hard, up to 1. */
+  jolt: number;
+  /** What the hand is putting into it right now, and nothing when it isn't. */
+  push: V;
+}
+
+/** Tells a throw from a wobble, for a phone and for a window alike. `push` is
+ * what the water feels beyond gravity, `down` where the ground is, and `hard`
+ * how much of a push is a throw, all in the same units. */
+export function createThrow(
+  hard: number,
+): (push: Readonly<V>, down: Readonly<V>, dt: number) => Throw {
+  let last = -APART;
+  let left = 0;
+  let was = 0;
+  let way: V = [0, 0, 0];
+  const now: Throw = { jolt: 0, push: [0, 0, 0] };
+  return (push, down, dt) => {
+    const size = Math.hypot(...push);
+    /* pressed into what it lies on, water goes nowhere: that half of a shake
+       is not a throw, and it must not use up the wait for one that is. Nor is
+       the end of one, with the hand already on its way back */
+    const onto = push.reduce((n, v, i) => n + v * down[i], 0);
+    const t = performance.now();
+    now.jolt = 0;
+    if (size > hard && size >= was && onto < size / 2 && t - last > APART) {
+      last = t;
+      left = THROW;
+      way = push.map((v) => v / size) as V;
+      now.jolt = Math.min(1, 0.35 + ((size - hard) / hard) * 0.6);
+    }
+    was = size;
+    const along = push.reduce((n, v, i) => n + v * way[i], 0);
+    now.push = way.map((v) => (left > 0 ? v * Math.max(0, along) : 0)) as V;
+    left -= dt;
+    return now;
+  };
+}
+
+/** Everything here is in screen axes: x right, y down, z to the reader. */
 export interface Phone {
+  /** To the ground, length 1. A phone on a table has (0, 0, -1). */
+  readonly down: Readonly<V>;
   /** Radians the ground is away from the bottom of the screen, to the right
-   * if positive. */
+   * if positive. For water that is only a line. */
   readonly lean: number;
-  /** What the water feels beyond gravity, m/s², screen axes, y down: it is
-   * thrown the other way from the phone. */
-  readonly ax: number;
-  readonly ay: number;
+  /** What the water feels beyond gravity, m/s²: it is thrown the other way
+   * from the phone. */
+  readonly push: Readonly<V>;
   /** 0, or in the one frame a hard shake lands, how hard, up to 1. */
   readonly jolt: number;
-  /** Once a frame. */
-  step(dt: number): void;
+  /** The part of it that is a throw: `Throw`. */
+  readonly thrown: Readonly<V>;
+  /** Once a frame. `angle` is how the page is turned, for whoever hasn't
+   * followed it round yet. */
+  step(dt: number, angle?: number): void;
 }
+
+/** How far the page is turned on the phone, degrees. */
+export const pageAngle = (): number =>
+  screen.orientation?.angle ??
+  (window as { orientation?: number }).orientation ??
+  0;
 
 export function readPhone(): Phone {
   let hello = 0;
   let side = 1;
-  let jolted = -APART;
+  const thrower = createThrow(HARD);
+  /** The ground, a little late, in the phone's own axes: so a page that turns
+   * has nothing to catch up with. */
+  let held: V = [0, -1, 0];
   const phone = {
+    down: [0, 1, 0] as V,
     lean: 0,
-    ax: 0,
-    ay: 0,
+    push: [0, 0, 0] as V,
     jolt: 0,
-    step(dt: number): void {
+    thrown: [0, 0, 0] as V,
+    step(dt: number, angle = pageAngle()): void {
       const now = performance.now();
       if (count) {
         felt = [sum[0] / count, sum[1] / count, sum[2] / count];
@@ -252,44 +317,41 @@ export function readPhone(): Phone {
       } else if (now - feltAt > STALE) felt = [0, 0, 0];
       readAt = now;
 
-      /* the page may have turned since the event, so this happens here */
-      const angle =
-        screen.orientation?.angle ??
-        (window as { orientation?: number }).orientation ??
-        0;
       const c = Math.cos((angle * Math.PI) / 180);
       const s = Math.sin((angle * Math.PI) / 180);
-      const onScreen = (v: V): [number, number] => [
+      const onScreen = (v: V): V => [
         v[0] * c - v[1] * s,
         -v[1] * c - v[0] * s,
+        v[2],
       ];
 
-      let want = 0;
       if (down) {
-        const [x, y] = onScreen(down);
-        /* flat on a table there is no down in the glass: keep a floor */
-        want = Math.atan2(x, Math.max(0.3, y));
-        want = Math.max(-LEAN, Math.min(LEAN, want));
         if (agreed) {
           agreed = false;
           hello = HELLO;
-          side = want < 0 ? -1 : 1;
+          side = onScreen(down)[0] < 0 ? -1 : 1;
         }
+        const to = down;
+        const k = 1 - Math.exp(-dt * (hello ? 8 : 24));
+        const next = held.map((v, i) => v + (to[i] - v) * k) as V;
+        const len = Math.hypot(...next);
+        /* turned right over between two events: there is no halfway */
+        held = len > 0.05 ? (next.map((v) => v / len) as V) : to;
       }
       hello = Math.max(0, hello - dt);
-      phone.lean +=
-        (want - phone.lean) * (1 - Math.exp(-dt * (hello ? 8 : 24)));
+      phone.down = onScreen(held);
+      const [gx, gy] = phone.down;
+      const want = Math.atan2(gx, Math.max(0.3, gy));
+      phone.lean = Math.max(-LEAN, Math.min(LEAN, want));
 
       const size = Math.hypot(...felt);
       const keep = size > STILL ? 1 - STILL / size : 0;
-      const [ax, ay] = onScreen(felt);
-      phone.ax = ax * keep + (hello ? side * NUDGE : 0);
-      phone.ay = ay * keep;
-      phone.jolt = 0;
-      if (size > HARD && now - jolted > APART) {
-        jolted = now;
-        phone.jolt = Math.min(1, 0.35 + (size - HARD) / 24);
-      }
+      const push = onScreen(felt);
+      phone.push = push.map((v) => v * keep) as V;
+      if (hello) phone.push[0] += side * NUDGE;
+      const thrown = thrower(push, phone.down, dt);
+      phone.jolt = thrown.jolt;
+      phone.thrown = thrown.push;
     },
   };
   return phone;

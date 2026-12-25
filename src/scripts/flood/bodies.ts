@@ -25,13 +25,19 @@ import {
 } from "./bodies-solver";
 import { createWater } from "./bodies-water";
 import { EMOJI, type Painter } from "./stage";
-import type { Body, FluidView } from "./types";
+import type { Body, FluidView, Quarter } from "./types";
 
 export interface BodiesEnv {
   w: number;
   h: number;
+  /** Gravity, shaking and all, px/s²: z is towards the reader. */
   gx: number;
   gy: number;
+  gz: number;
+  /** A throw: px/s everything gains this frame. */
+  kick: { readonly x: number; readonly y: number };
+  /** How hard it is being shaken, m/s². */
+  rough: number;
   view: FluidView;
   /** The ring on the plug, while it can be pressed. */
   ring: readonly [number, number] | null;
@@ -45,8 +51,9 @@ export interface Bodies extends Painter {
   readonly home: boolean;
   /** Integrates, collides, floats, and writes every pose onto the DOM. */
   step(dt: number, env: BodiesEnv): void;
-  /** The layout changed under us. */
-  measure(): void;
+  /** The layout changed under us. With a `quarter` because the page turned
+   * itself: what is loose stays where it was in the world. */
+  measure(quarter?: Quarter): void;
   /** Everything eases back to its place and is page again. For a drained
    * tank; `destroy` is the instant way out. */
   settle(): void;
@@ -214,6 +221,16 @@ const ROAM = 22;
 const CLIMB = -240;
 /** The slip before the fall. */
 const SLIP = 0.75;
+/** Shaken harder than this, m/s², the screws work loose: at twice it, one in
+ * this many seconds. */
+const RATTLE = 12;
+const SCREW = 0.7;
+/** Gravity more level with the page than this has no up in it, as a share. */
+const FLAT = 0.25;
+/** Of the depth of the tank, what the monitor takes up. */
+const DEEP = 0.7;
+/** Share of a throw that reaches a link: it is for using. */
+const LINK_KICK = 0.4;
 
 const clamp = (v: number, a: number, b: number): number =>
   v < a ? a : v > b ? b : v;
@@ -248,6 +265,8 @@ export function createBodies(): Bodies {
   let clock = 0;
   let left = 0;
   let falling: { p: Piece; t: number; k: number } | null = null;
+  /** Seconds of rattling the next screw has had. */
+  let rattled = 0;
   let since = 9;
   /** On the way back to being a page: nothing gets knocked loose again, and
    * what a hand still pulls off follows the rest when it is let go. */
@@ -492,7 +511,19 @@ export function createBodies(): Bodies {
 
   /* ---- measuring ---- */
 
-  const measure = (): void => {
+  /** Where a piece is on a page that has turned by itself. */
+  const around = (p: Piece, quarter: Quarter, w: number, h: number): void => {
+    for (let i = 0; i < quarter; i++) {
+      [p.vx, p.vy] = [p.vy, -p.vx];
+      p.sa = p.oa = p.a = p.sa - Math.PI / 2;
+    }
+    const x = p.sx / wide;
+    const y = p.sy / tall;
+    p.sx = w * (quarter === 1 ? y : quarter === 2 ? 1 - x : 1 - y);
+    p.sy = h * (quarter === 1 ? 1 - x : quarter === 2 ? 1 - y : x);
+  };
+
+  const measure = (quarter: Quarter = 0): void => {
     /* the screw it hangs by has moved from under it */
     if (falling?.p.state === "hang") letGo(falling.p);
     sx = scrollX;
@@ -555,10 +586,15 @@ export function createBodies(): Bodies {
       if (p.state === "fixed") seat(p);
       else {
         /* the water goes with the window, and whatever floats goes with it */
-        if (w !== wide) p.sx *= w / wide;
-        p.sy = w !== wide ? (p.sy * h) / tall : p.sy + h - tall;
+        if (quarter) around(p, quarter, w, h);
+        else {
+          if (w !== wide) p.sx *= w / wide;
+          p.sy = w !== wide ? (p.sy * h) / tall : p.sy + h - tall;
+        }
         p.sx = p.ox = clamp(p.sx, p.hh, Math.max(p.hh, w - p.hh));
         p.sy = p.oy = clamp(p.sy, p.hh, Math.max(p.hh, h - p.hh));
+        /* and new water is poured round it there, not where it was drawn last */
+        [p.x, p.y, p.a] = [p.sx, p.sy, p.sa];
         /* where it stood still for somebody may not be in the window now */
         p.calm = false;
       }
@@ -778,20 +814,27 @@ export function createBodies(): Bodies {
     loosen(p);
   };
 
-  const unscrew = (dt: number): void => {
+  const unscrew = (dt: number, rough: number): void => {
     if (!page.able) return;
     since += dt;
+    rattled += dt * Math.min(1, Math.max(0, rough / RATTLE - 1));
     if (!falling) {
       const k = left;
       const f = FALLS[k];
-      if (!f || water.mean < 0.04) return;
+      const shaken = rattled > SCREW && !homing;
+      if (!f || (water.mean < 0.04 && !shaken)) return;
       const p = digits[f.i];
       if (!p || p.state !== "fixed") {
         left++;
         return;
       }
-      if (hold?.p === p || since < 3) return;
-      if (clock < f.at && !(water.mean > f.full && clock > 1.2 + k * 3)) return;
+      if (hold?.p === p) return;
+      if (!shaken) {
+        if (since < 3) return;
+        if (clock < f.at && !(water.mean > f.full && clock > 1.2 + k * 3))
+          return;
+      }
+      rattled = 0;
       falling = { p, t: 0, k };
       return;
     }
@@ -856,6 +899,13 @@ export function createBodies(): Bodies {
 
   /* ---- forces ---- */
 
+  /** Which way is up on the page, length 1, and how much of gravity there is
+   * along it, 0 to 1. A phone on a table has no up in the glass, so there it
+   * is the last one it had. */
+  let upx = 0;
+  let upy = -1;
+  let share = 1;
+
   const s3: [number, number, number] = [0, 0, 0];
 
   /** Weight, buoyancy, drag and ballast for one substep. */
@@ -885,8 +935,20 @@ export function createBodies(): Bodies {
     }
     const full = p.dot * (d.length / 2);
     p.wet = wet / full;
+    /* In a tank it nearly fills, the water beside the monitor has to go down as
+       it comes up, three or four times as fast. All that has to be moved too,
+       and it holds it back: without it the monitor would bob for good on a
+       phone, pushed up late and let down late by water it had moved itself. */
+    let tight = 0;
+    if (p.kind === "monitor" && !p.pull) {
+      const size =
+        Math.abs(c * upy - s * upx) * p.hw + Math.abs(c * upx + s * upy) * p.hh;
+      const room = Math.abs(upx) * tall + Math.abs(upy) * wide;
+      const fills = Math.min(0.8, (2 * DEEP * size) / Math.max(1, room));
+      tight = fills / (1 - fills);
+    }
     /* the water that has to move with it */
-    const m = p.mass + 0.55 * wet;
+    const m = p.mass + (0.55 + tight) * wet;
     const j = p.inertia + 0.55 * rr;
     p.im = 1 / m;
     p.ii = 1 / j;
@@ -912,9 +974,24 @@ export function createBodies(): Bodies {
     p.vx /= 1 + H * air;
     p.vy /= 1 + H * air;
     p.w /= 1 + H * still;
+    if (tight > 0) {
+      const q = (H * 25 * tight * wet) / m;
+      const v = ((p.vx * upx + p.vy * upy) * q) / (1 + q);
+      p.vx -= v * upx;
+      p.vy -= v * upy;
+      p.w /= 1 + H * 6 * p.wet * Math.min(1, tight);
+    }
     if (wet > 0 && !p.leap) {
       ux /= wet;
       uy /= wet;
+      if (tight > 0) {
+        /* what it reads of slow water is its own wake, some frames old */
+        const fast = clamp((Math.hypot(ux, uy) - 60) / 120, 0, 1);
+        const real = 1 - Math.min(1, 1.6 * tight) * (1 - fast);
+        ux *= real;
+        uy *= real;
+        uw *= real;
+      }
       if (p.kind === "link") {
         const calm = Math.min(1, 170 / (Math.hypot(ux, uy) + 1));
         ux *= calm;
@@ -924,12 +1001,12 @@ export function createBodies(): Bodies {
       const g = (H * (wet * k.thick + 0.5 * p.wet * (p.hw + p.hh) * slip)) / m;
       p.vx = (p.vx + g * ux) / (1 + g);
       p.vy = (p.vy + g * uy) / (1 + g);
-      const lean = p.sa - Math.atan2(-gx, gy);
+      const lean = p.sa - Math.atan2(upx, -upy);
       const upright = Math.cos(lean);
       p.w += (H * turn * k.trim * (0.15 + 0.85 * Math.max(0, upright))) / j;
       /* full strength all the way over: upside down is no resting place */
       const over = upright > 0 ? Math.sin(lean) : Math.sin(lean) < 0 ? -1 : 1;
-      p.w -= H * k.keel * Math.min(1, p.wet * 2.5) * over;
+      p.w -= H * k.keel * Math.min(1, p.wet * 2.5) * over * share;
       const q = (H * rr * k.spin) / j;
       p.w = (p.w + (rr > 0 ? (q * uw) / rr : 0)) / (1 + q);
     }
@@ -1185,7 +1262,7 @@ export function createBodies(): Bodies {
         Math.abs(Math.sin(big.sa)) * big.hw
       : 0;
     /* a tilted phone is on its own */
-    const level = gy > 0.75 * Math.hypot(gx, gy);
+    const level = share > 0.5 && -upy > 0.75;
     afloat.length = 0;
     for (const p of pieces) {
       if (p.state !== "loose" || p === tv) continue;
@@ -1193,8 +1270,10 @@ export function createBodies(): Bodies {
       const dy = big ? Math.abs(p.sy - big.sy) - ey - p.hh : 1;
       const under = level && !!big && dx < 0 && p.sy > big.sy && p.wet > 0.6;
       p.below = under ? p.below + dt : 0;
-      if (!big) p.past = null;
-      else if (p.below > (p.kind === "link" ? 0.7 : 2.5)) p.past = big;
+      if (!big || !level) {
+        p.past = null;
+        p.leap = false;
+      } else if (p.below > (p.kind === "link" ? 0.7 : 2.5)) p.past = big;
       /* solid to it again only once clear of it: beside it, or on top */
       else if (p.past && (p.leap ? p.vy > 0 : Math.max(dx, dy) > 2)) {
         if (!p.leap || dy > 0 || dx > 0) p.past = null;
@@ -1309,8 +1388,6 @@ export function createBodies(): Bodies {
 
   /* ---- which side of the water ---- */
 
-  let upx = 0;
-  let upy = -1;
   /** How deep a piece stays visible in front, px, fading as it goes. The water
    * is a slab seen a little from above, and what floats does so in the middle
    * of it, not behind it. */
@@ -1340,7 +1417,7 @@ export function createBodies(): Bodies {
    * every bead sitting on it. So what is above the waterline is shown in front
    * of the water's canvas, cut off along that line, and what is below is only
    * in the page texture, where the water bends it. */
-  const surface = (p: Piece, gx: number, gy: number, dt: number): void => {
+  const surface = (p: Piece, dt: number): void => {
     if (!p.el) return;
     if (p.kind === "monitor") {
       const side = p.calm ? -1 : 1;
@@ -1350,9 +1427,8 @@ export function createBodies(): Bodies {
       p.el.style.zIndex = p.calm ? "31" : "";
       return;
     }
-    const g = Math.hypot(gx, gy) || 1;
-    const ux = (upx = -gx / g);
-    const uy = (upy = -gy / g);
+    const ux = upx;
+    const uy = upy;
     const c = Math.cos(p.a);
     const s = Math.sin(p.a);
     const wide = p.hw * 0.7;
@@ -1364,8 +1440,9 @@ export function createBodies(): Bodies {
     const l1 = level(p.x - ox, p.y - oy, ux, uy, r);
     const l2 = level(p.x + ox, p.y + oy, ux, uy, r);
     const mix = p.side === 9 ? 1 : 1 - Math.exp(-dt / 0.05);
-    /* in the hand, or waiting for one: the water draws off it */
-    const lift = p.pull !== null || p.past !== null || p.calm;
+    /* in the hand, or waiting for one: the water draws off it. In a pool it
+       lies on top like a leaf */
+    const lift = p.pull !== null || p.past !== null || p.calm || share < FLAT;
     const stands = lift ? -ext - 6 : (l1 + l2) / 2;
     p.tide += (stands - p.tide) * mix;
     const run = 2 * Math.hypot(ox, oy);
@@ -1378,6 +1455,8 @@ export function createBodies(): Bodies {
       const link = p.kind === "link" ? 1 : 0;
       el.zIndex = String((side === 1 ? 1 : 31) + link);
       if (side !== 0) el.maskImage = "";
+      /* a link's own grey is lost in the water, and lying on the monitor */
+      if (link) el.color = p.spot.color;
       p.side = side;
     }
     if (side !== 0) return;
@@ -1460,7 +1539,7 @@ export function createBodies(): Bodies {
       return;
     ctx.save();
     ctx.translate(p.x, p.y);
-    if (p.side === 0) clip(ctx, p, p.tide - FADE * 0.6);
+    if (p.side === 0) clip(ctx, p, p.tide);
     if (p.a !== 0) ctx.rotate(p.a);
     if (p.kind === "monitor" && video) {
       const x = -p.hw;
@@ -1512,6 +1591,12 @@ export function createBodies(): Bodies {
 
   const step = (dt: number, env: BodiesEnv): void => {
     const { w, h, gx, gy } = env;
+    const along = Math.hypot(gx, gy);
+    share = along / (Math.hypot(along, env.gz) || 1);
+    if (share > FLAT) {
+      upx = -gx / along;
+      upy = -gy / along;
+    }
     clock += dt;
     ring();
     water.update(
@@ -1521,7 +1606,7 @@ export function createBodies(): Bodies {
       gy,
       dt,
     );
-    unscrew(dt);
+    unscrew(dt, env.rough);
     work(dt, gx, gy);
     mingle(dt);
     for (const p of pieces) {
@@ -1539,7 +1624,16 @@ export function createBodies(): Bodies {
     walls[2].d = -w;
     /* open air overhead, unless the phone is upside down: a link must not
      * fall into the sky */
-    walls[3].d = gy < 0.25 * Math.hypot(gx, gy) ? 0 : -h * 0.45;
+    walls[3].d = -upy * share < FLAT ? 0 : -h * 0.45;
+
+    if (env.kick.x || env.kick.y)
+      for (const p of pieces) {
+        if ((p.state !== "loose" && p.state !== "hang") || p.calm || p.pull)
+          continue;
+        const k = p.kind === "link" ? LINK_KICK : 1;
+        p.vx += env.kick.x * k;
+        p.vy += env.kick.y * k;
+      }
 
     acc += dt;
     let n = Math.floor(acc / H + 1e-6);
@@ -1599,7 +1693,7 @@ export function createBodies(): Bodies {
             (p.pull && !p.calm) || falls ? 0.35 : Math.max(0, p.hard - dt);
           p.solid = p.hard > 0;
         }
-        surface(p, gx, gy, dt);
+        surface(p, dt);
       }
       write(p);
     }

@@ -1,5 +1,5 @@
 /**
- * THE FLOOD (ticket 23), the contract every part of it shares.
+ * THE FLOOD, the contract every part of it shares.
  *
  * Units everywhere: css px in viewport space, y down, seconds. Angles are
  * radians, clockwise on screen (what CSS `rotate()` means). The tank IS the
@@ -95,6 +95,14 @@ export interface FrameInput {
   /** Gravity, px/s². (0, 2000) on a desk; rotates with a tilted phone. */
   gx: number;
   gy: number;
+  /** The rest of it, px/s², positive towards the reader: 0 upright, -2000 for a
+   * phone on a table. */
+  gz: number;
+  /** A throw: px/s all of the water gains this frame. y down like everything
+   * here, z towards the reader. */
+  kick: Readonly<{ x: number; y: number; z: number }>;
+  /** The water may let go of the floor and the walls. */
+  loose: boolean;
   bodies: readonly Body[];
   emits: readonly Emit[];
   blobs: readonly Blob[];
@@ -110,6 +118,10 @@ export interface FrameInput {
   tier: number;
 }
 
+/** Quarters the page has turned on the phone, the way
+ * `screen.orientation.angle` counts them. */
+export type Quarter = 0 | 1 | 2 | 3;
+
 export interface Engine {
   readonly canvas: HTMLCanvasElement;
   readonly view: FluidView;
@@ -122,8 +134,10 @@ export interface Engine {
   /** Test hook: replace the water with a calm pool this many px deep. */
   fill(depth: number): void;
   /** Viewport changed. A height-only change keeps the water where it is, as
-   * long as it fits. Otherwise the tank is as full as it was, not as wet. */
-  resize(w: number, h: number, dpr: number): void;
+   * long as it fits. Otherwise the tank is as full as it was, not as wet. With
+   * a `quarter` it was the page that turned, and the water stays where it was
+   * in the world. */
+  resize(w: number, h: number, dpr: number, quarter?: Quarter): void;
   destroy(): void;
 }
 

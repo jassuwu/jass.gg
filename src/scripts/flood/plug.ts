@@ -19,6 +19,8 @@ export interface PlugEnv {
   h: number;
   gx: number;
   gy: number;
+  /** A throw, px/s: the chain gets it too. */
+  kick: { readonly x: number; readonly y: number };
   view: FluidView;
   /** Mean depth of the water, px. */
   depth: number;
@@ -164,6 +166,15 @@ export function createPlug(onPull: () => void): Plug {
     seg = long / (N - 1);
   };
 
+  /** Where the hole is. The water runs out at the lowest place it can get to:
+   * in a phone that leans to the other side that is the other corner. */
+  const hole = (gx: number, gy: number): number => {
+    const lean = Math.atan2(gx, Math.max(gy, 0));
+    const t = Math.max(0, Math.min(1, (Math.abs(lean) - 0.2) / 0.6));
+    const in_ = Math.min(60, wide * 0.1);
+    return baseX + ((lean < 0 ? in_ : wide - in_) - baseX) * t;
+  };
+
   const pull = (): void => {
     if (drain || !shown) return;
     drain = { x: baseX, y: floor, r: Math.max(34, Math.min(84, wide * 0.055)) };
@@ -254,7 +265,7 @@ export function createPlug(onPull: () => void): Plug {
     owns: () => false,
     pull,
     step(dt, env) {
-      if (env.h !== floor || baseX === 0) {
+      if (env.h !== floor || env.w !== wide) {
         const dy = env.h - floor;
         const had = baseX;
         place(env);
@@ -277,7 +288,11 @@ export function createPlug(onPull: () => void): Plug {
         button.hidden = false;
       }
       /* the hole opens up as it runs: the last inch would take all day */
-      if (drain) drain = { ...drain, r: Math.min(drain.r + dt * 14, 150) };
+      if (drain) {
+        const x =
+          drain.x + (hole(env.gx, env.gy) - drain.x) * Math.min(1, dt * 5);
+        drain = { x, y: floor, r: Math.min(drain.r + dt * 14, 150) };
+      }
       up = Math.min(1, up + dt * 1.6);
       yank = Math.max(0, yank - dt);
 
@@ -296,8 +311,8 @@ export function createPlug(onPull: () => void): Plug {
           const wet = Math.min(1, s[0]);
           const end = i === N - 1;
           const stopper = i === 0;
-          let vx = (x[i] - ox[i]) / h;
-          let vy = (y[i] - oy[i]) / h;
+          let vx = (x[i] - ox[i]) / h + (pass ? 0 : env.kick.x);
+          let vy = (y[i] - oy[i]) / h + (pass ? 0 : env.kick.y);
           /* the ring floats, the beads all but do, the stopper sinks: the
              ring has to lift the lot, or it stops short in the dark */
           const float = end ? 1.9 : stopper ? 0.55 : 0.985;
