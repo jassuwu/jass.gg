@@ -6,5 +6,5 @@ spoken: "gluteus maximus"
 kind: "toy"
 github: "https://github.com/jassuwu/ass"
 link: "https://ass.jass.gg"
-date: 2026-12-25
+date: 2026-12-26
 ---
